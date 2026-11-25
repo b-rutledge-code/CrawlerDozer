@@ -1,0 +1,8 @@
+name=Crawler Dozer
+id=CrawlerDozer
+author=texasrut
+description=A Caterpillar D4H OROPS crawler dozer. Spawn, enter, and drive.
+modversion=0.1.0
+poster=poster.png
+icon=poster.png
+versionMin=42.20

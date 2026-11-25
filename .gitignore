@@ -1,0 +1,12 @@
+.DS_Store
+.AppleDouble
+.LSOverride
+.idea/
+.vscode/
+*.swp
+*.swo
+__pycache__/
+*.py[cod]
+*.log
+.cursor/
+models/_work/
