@@ -20,6 +20,23 @@ module Base
 		invertX = TRUE,
 		scale = 0.59,
 	}
+	/* Skinned belts: same plant pair as static (bake+axes Y/Z, rotate 90 180 180). */
+	model CrawlerDozer_Track_L
+	{
+		mesh = vehicles/vehicle_CrawlerDozer_Track_L|CrawlerDozer_Track_L,
+		shader = vehicle_multiuv_noreflect,
+		static = FALSE,
+		invertX = FALSE,
+		scale = 0.59,
+	}
+	model CrawlerDozer_Track_R
+	{
+		mesh = vehicles/vehicle_CrawlerDozer_Track_R|CrawlerDozer_Track_R,
+		shader = vehicle_multiuv_noreflect,
+		static = FALSE,
+		invertX = FALSE,
+		scale = 0.59,
+	}
 
 	vehicle CrawlerDozer
 	{
@@ -34,6 +51,7 @@ module Base
 		{
 			file = CrawlerDozer_base,
 			scale = 1.8200,
+			/* Frozen baseline — see docs/recovery-plan.md. Do not change with track work. */
 			offset = 0.0000 0.1200 0.0000,
 		}
 
@@ -65,7 +83,7 @@ module Base
 		}
 
 		/* Physics Y = model.scale * (extentsY/2 - CoM.y). Script rest ~0.11 → world ~0.20 → debugZ ~0.08.
-		   Drive values scaled for PZ (vanilla heavy ~1100–1160); mass >>1400 sinks wheels and won't move. */
+		   Frozen baseline mass — see docs/recovery-plan.md. */
 		extents = 1.0000 0.4000 1.9200,
 		mass = 1600,
 		physicsChassisShape = 1.0000 0.4000 1.9200,
@@ -92,6 +110,7 @@ module Base
 		rearEndHealth = 180,
 		seats = 2,
 
+		/* Frozen baseline wheel Y — see docs/recovery-plan.md. */
 		wheel FrontLeft
 		{
 			front = true,
@@ -260,11 +279,195 @@ module Base
 			}
 		}
 
+		/* Visual belts. Clip Track_Run is one full circuit over 150 frames at rate 1.0.
+		   Fwd* use reverse so the ground run rolls rearward while the vehicle crawls forward.
+		   Rates match Papa M113 band spacing for this clip length. */
+		part TrackLeft
+		{
+			category = nodisplay,
+			model Default
+			{
+				file = CrawlerDozer_Track_L,
+				rotate = 90 180 180,
+			}
+			anim Static
+			{
+				anim = Track_Run,
+				animate = FALSE,
+				rate = 0.001,
+			}
+			anim Fwd1
+			{
+				anim = Track_Run,
+				reverse = TRUE,
+				loop = TRUE,
+				rate = 0.5,
+			}
+			anim Fwd2
+			{
+				anim = Track_Run,
+				reverse = TRUE,
+				loop = TRUE,
+				rate = 0.75,
+			}
+			anim Fwd3
+			{
+				anim = Track_Run,
+				reverse = TRUE,
+				loop = TRUE,
+				rate = 1.25,
+			}
+			anim Fwd4
+			{
+				anim = Track_Run,
+				reverse = TRUE,
+				loop = TRUE,
+				rate = 1.75,
+			}
+			anim Fwd5
+			{
+				anim = Track_Run,
+				reverse = TRUE,
+				loop = TRUE,
+				rate = 2.5,
+			}
+			anim Rev1
+			{
+				anim = Track_Run,
+				loop = TRUE,
+				rate = 0.5,
+			}
+			anim Rev2
+			{
+				anim = Track_Run,
+				loop = TRUE,
+				rate = 0.75,
+			}
+			anim Rev3
+			{
+				anim = Track_Run,
+				loop = TRUE,
+				rate = 1.25,
+			}
+			anim Rev4
+			{
+				anim = Track_Run,
+				loop = TRUE,
+				rate = 1.75,
+			}
+			anim Rev5
+			{
+				anim = Track_Run,
+				loop = TRUE,
+				rate = 2.5,
+			}
+			lua
+			{
+				init = CrawlerDozer.Init.Track,
+			}
+		}
+		part TrackRight
+		{
+			category = nodisplay,
+			model Default
+			{
+				file = CrawlerDozer_Track_R,
+				rotate = 90 180 180,
+			}
+			anim Static
+			{
+				anim = Track_Run,
+				animate = FALSE,
+				rate = 0.001,
+			}
+			anim Fwd1
+			{
+				anim = Track_Run,
+				reverse = TRUE,
+				loop = TRUE,
+				rate = 0.5,
+			}
+			anim Fwd2
+			{
+				anim = Track_Run,
+				reverse = TRUE,
+				loop = TRUE,
+				rate = 0.75,
+			}
+			anim Fwd3
+			{
+				anim = Track_Run,
+				reverse = TRUE,
+				loop = TRUE,
+				rate = 1.25,
+			}
+			anim Fwd4
+			{
+				anim = Track_Run,
+				reverse = TRUE,
+				loop = TRUE,
+				rate = 1.75,
+			}
+			anim Fwd5
+			{
+				anim = Track_Run,
+				reverse = TRUE,
+				loop = TRUE,
+				rate = 2.5,
+			}
+			anim Rev1
+			{
+				anim = Track_Run,
+				loop = TRUE,
+				rate = 0.5,
+			}
+			anim Rev2
+			{
+				anim = Track_Run,
+				loop = TRUE,
+				rate = 0.75,
+			}
+			anim Rev3
+			{
+				anim = Track_Run,
+				loop = TRUE,
+				rate = 1.25,
+			}
+			anim Rev4
+			{
+				anim = Track_Run,
+				loop = TRUE,
+				rate = 1.75,
+			}
+			anim Rev5
+			{
+				anim = Track_Run,
+				loop = TRUE,
+				rate = 2.5,
+			}
+			lua
+			{
+				init = CrawlerDozer.Init.Track,
+			}
+		}
+
 		template = Tire,
 
-		/* Keep Tire* template, but shrink roller meshes so they stay inside the track frames. */
+		/* Physics rollers only — no tire mesh under the belts. */
 		part TireFrontLeft
 		{
+			setAllModelsVisible = false,
+			lua
+			{
+				init = CrawlerDozer.Init.Tire,
+				create = Vehicles.Create.Tire,
+				checkOperate = Vehicles.CheckOperate.Tire,
+				update = Vehicles.Update.Tire,
+			}
+			table install
+			{
+				complete = CrawlerDozer.InstallComplete.Tire,
+			}
 			model InflatedTirePlusWheel
 			{
 				file = WheelCrawlerDozer_L,
@@ -275,6 +478,18 @@ module Base
 		}
 		part TireFrontRight
 		{
+			setAllModelsVisible = false,
+			lua
+			{
+				init = CrawlerDozer.Init.Tire,
+				create = Vehicles.Create.Tire,
+				checkOperate = Vehicles.CheckOperate.Tire,
+				update = Vehicles.Update.Tire,
+			}
+			table install
+			{
+				complete = CrawlerDozer.InstallComplete.Tire,
+			}
 			model InflatedTirePlusWheel
 			{
 				file = WheelCrawlerDozer_R,
@@ -285,6 +500,18 @@ module Base
 		}
 		part TireRearLeft
 		{
+			setAllModelsVisible = false,
+			lua
+			{
+				init = CrawlerDozer.Init.Tire,
+				create = Vehicles.Create.Tire,
+				checkOperate = Vehicles.CheckOperate.Tire,
+				update = Vehicles.Update.Tire,
+			}
+			table install
+			{
+				complete = CrawlerDozer.InstallComplete.Tire,
+			}
 			model InflatedTirePlusWheel
 			{
 				file = WheelCrawlerDozer_L,
@@ -295,6 +522,18 @@ module Base
 		}
 		part TireRearRight
 		{
+			setAllModelsVisible = false,
+			lua
+			{
+				init = CrawlerDozer.Init.Tire,
+				create = Vehicles.Create.Tire,
+				checkOperate = Vehicles.CheckOperate.Tire,
+				update = Vehicles.Update.Tire,
+			}
+			table install
+			{
+				complete = CrawlerDozer.InstallComplete.Tire,
+			}
 			model InflatedTirePlusWheel
 			{
 				file = WheelCrawlerDozer_R,

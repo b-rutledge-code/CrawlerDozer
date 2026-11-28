@@ -16,6 +16,7 @@ Caterpillar **D4H OROPS** crawler dozer. High-drive triangular track profile, op
 8. **Tree knock** – When the push completes, the standing tree is removed, the driver sees a tip-over with the `FallingTree` sound, then the vanilla chop mix of logs and a stump when that tree defines one.
 9. **High-speed trees** – Blade down above 5 km/h uses vanilla vehicle/tree collision.
 10. **Dirt scrape** – Blade down and moving forward clears bushes, grass/plants, and small pickable stones on the scoop squares (blade ± 1 sideways), then turns those squares into dirt floor `blends_natural_01_64` / `pouredFloor = dirt`. Squares that already wear that dirt sprite stay dirt after clutter is cleared. Ore boulders (`boulders_*`, `crafting_ore_*`) and trees are left for the knocker / untouched.
+11. **Animated tracks** – Left and right belt parts (`TrackLeft` / `TrackRight`) play the skinned clip `Track_Run` through `playPartAnim`. A client driver maps vehicle speed to Static / Fwd1–5 / Rev1–5 for every dozer in the local player's cell. Physics wheels stay as hidden rollers.
 
 ## Out of scope
 
@@ -23,9 +24,12 @@ Caterpillar **D4H OROPS** crawler dozer. High-drive triangular track profile, op
 - Stone loot from scrape
 - Axe-style multi-hit tree health
 - Full blade mesh raise/lower animation
-- Animated tracks
 - Fall FX on other clients
 - Gravel and sand scrape
 - World loot / spawn distribution
 - Single-seat cab script (mesh shows one operator seat)
 - Custom mechanic overlay art
+- Track damage / repair / break-off belts
+- Per-side track speed while turning
+- Pivot-turn tank transmission
+- Track rumble sounds

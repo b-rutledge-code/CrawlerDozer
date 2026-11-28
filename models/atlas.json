@@ -424,6 +424,8 @@
   "perimeter": 7.107063308259259,
   "belt_u": 0.6,
   "shoe": 0.46,
+  "shoe_count": 29,
+  "pitch": 0.24507114856066411,
   "idler_y": 1.115,
   "idler_z": 0.36,
   "sprocket": [

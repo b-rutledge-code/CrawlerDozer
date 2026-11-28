@@ -129,6 +129,45 @@ local function diagnose(player, v)
 		battery = v:getBatteryCharge(),
 		keysInIgnition = v:isKeysInIgnition(),
 		isDriver = v:isDriver(player),
+		physicsActive = v.isPhysicsActive and v:isPhysicsActive() or nil,
+		keyboardControlled = v.isKeyboardControlled and v:isKeyboardControlled() or nil,
+		joypad = v.getJoypad and v:getJoypad() or nil,
+		engineSpeed = v.getEngineSpeed and v:getEngineSpeed() or nil,
+		enginePower = v.getEnginePower and v:getEnginePower() or nil,
+		transmission = v.getTransmissionNumber and v:getTransmissionNumber() or nil,
+		transmissionLetter = v.getTransmissionNumberLetter and v:getTransmissionNumberLetter() or nil,
+		gasPedal = v.isGasPedalPressed and v:isGasPedalPressed() or nil,
+		brakePedal = v.isBrakePedalPressed and v:isBrakePedalPressed() or nil,
+		blockMovement = player.isBlockMovement and player:isBlockMovement() or nil,
+		operational = v.isOperational and v:isOperational() or nil,
+		driveable = v.isDriveable and v:isDriveable() or nil,
+		engineWorking = v.isEngineWorking and v:isEngineWorking() or nil,
+		keyForward = GameKeyboard and GameKeyboard.isKeyDown("Forward") or nil,
+		keyBackward = GameKeyboard and GameKeyboard.isKeyDown("Backward") or nil,
+		mass = v.getMass and v:getMass() or nil,
+		fudgedMass = v.getFudgedMass and v:getFudgedMass() or nil,
+		wheels = (function()
+			local out = {}
+			if not v.getWheelInfo then
+				return out
+			end
+			for i = 0, 3 do
+				local w = v:getWheelInfo(i)
+				if w then
+					out[#out + 1] = {
+						i = i,
+						suspensionLength = w.suspensionLength,
+						rotation = w.rotation,
+						steering = w.steering,
+					}
+				end
+			end
+			return out
+		end)(),
+		tracks = {
+			partInfo("TrackLeft"),
+			partInfo("TrackRight"),
+		},
 		tires = {
 			partInfo("TireFrontLeft"),
 			partInfo("TireFrontRight"),
@@ -150,7 +189,43 @@ local function diagnose(player, v)
 	}
 end
 
-local function runDebug(_payload)
+local function restoreModernParts(v)
+	local map = {
+		TireFrontLeft = "Base.ModernTire2",
+		TireFrontRight = "Base.ModernTire2",
+		TireRearLeft = "Base.ModernTire2",
+		TireRearRight = "Base.ModernTire2",
+		BrakeFrontLeft = "Base.ModernBrake2",
+		BrakeFrontRight = "Base.ModernBrake2",
+		BrakeRearLeft = "Base.ModernBrake2",
+		BrakeRearRight = "Base.ModernBrake2",
+		SuspensionFrontLeft = "Base.ModernSuspension2",
+		SuspensionFrontRight = "Base.ModernSuspension2",
+		SuspensionRearLeft = "Base.ModernSuspension2",
+		SuspensionRearRight = "Base.ModernSuspension2",
+	}
+	local changed = {}
+	for partId, itemType in pairs(map) do
+		local part = v:getPartById(partId)
+		if part then
+			local item = instanceItem(itemType)
+			if item then
+				item:setCondition(100)
+				part:setInventoryItem(item)
+				if part.getContainerCapacity and part:getContainerCapacity() > 0 then
+					part:setContainerContentAmount(part:getContainerCapacity())
+				end
+				if part.getWheelIndex and part:getWheelIndex() >= 0 and v.setTireRemoved then
+					v:setTireRemoved(part:getWheelIndex(), false)
+				end
+				changed[#changed + 1] = partId
+			end
+		end
+	end
+	return changed
+end
+
+local function runDebug(payload)
 	local player = getPlayer()
 	if not player then
 		return { ok = false, error = "no player" }
@@ -159,7 +234,177 @@ local function runDebug(_payload)
 	if not v then
 		return { ok = false, error = "no CrawlerDozer nearby" }
 	end
-	return diagnose(player, v)
+	local restored = nil
+	if payload and payload.restoreModern then
+		restored = restoreModernParts(v)
+	end
+	local gaveKey = nil
+	if payload and payload.giveKey then
+		local key = v:createVehicleKey()
+		if key then
+			player:getInventory():AddItem(key)
+			gaveKey = key:getKeyId()
+		else
+			gaveKey = false
+		end
+	end
+	local hidTires = nil
+	if payload and payload.hideTireModels then
+		hidTires = {}
+		for _, partId in ipairs({
+			"TireFrontLeft", "TireFrontRight", "TireRearLeft", "TireRearRight",
+		}) do
+			local part = v:getPartById(partId)
+			if part then
+				part:setModelVisible("InflatedTirePlusWheel", false)
+				hidTires[#hidTires + 1] = partId
+			end
+		end
+	end
+	local forcedBand = nil
+	local forceVid = nil
+	if v.getId then
+		forceVid = v:getId()
+	end
+	CrawlerDozer._forceTrackBandById = CrawlerDozer._forceTrackBandById or {}
+	-- Drop legacy global override if anything still sets it.
+	CrawlerDozer._forceTrackBand = nil
+	if payload and payload.forceBandClearAll then
+		CrawlerDozer._forceTrackBandById = {}
+		forcedBand = "cleared_all"
+	elseif payload and payload.forceBand ~= nil and forceVid ~= nil then
+		if payload.forceBand == false or payload.forceBand == "" then
+			CrawlerDozer._forceTrackBandById[forceVid] = nil
+			forcedBand = "cleared"
+		elseif type(payload.forceBand) == "string" then
+			forcedBand = payload.forceBand
+			CrawlerDozer._forceTrackBandById[forceVid] = forcedBand
+			for _, partId in ipairs({ "TrackLeft", "TrackRight" }) do
+				local part = v:getPartById(partId)
+				if part then
+					part:setModelVisible("Default", true)
+					print("[CrawlerDozer] forceBand " .. forcedBand .. " vid=" .. tostring(forceVid) .. " part=" .. partId)
+					v:playPartAnim(part, forcedBand)
+				end
+			end
+		end
+	end
+	-- Live-mutate VehicleScript.Model.rotate (non-wheel Y/Z are negated at render).
+	-- Readback proves set landed; respawn after mutate to see new instances pick it up.
+	local trackRotate = nil
+	if payload and payload.trackRotate ~= nil then
+		local rx = tonumber(payload.trackRotate.x) or 0
+		local ry = tonumber(payload.trackRotate.y) or 0
+		local rz = tonumber(payload.trackRotate.z) or 0
+		trackRotate = { x = rx, y = ry, z = rz, parts = {} }
+		for _, partId in ipairs({ "TrackLeft", "TrackRight" }) do
+			local part = v:getPartById(partId)
+			local sp = part and part:getScriptPart()
+			local model = sp and sp:getModelById("Default")
+			if not model and sp and sp:getModelCount() > 0 then
+				model = sp:getModel(0)
+			end
+			local entry = { part = partId, model = model ~= nil, set = false }
+			if model and model:getRotate() then
+				model:getRotate():set(rx, ry, rz)
+				local r = model:getRotate()
+				entry.set = true
+				entry.readback = { x = r:x(), y = r:y(), z = r:z() }
+				part:setModelVisible("Default", true)
+				v:playPartAnim(part, "Static")
+			end
+			trackRotate.parts[#trackRotate.parts + 1] = entry
+		end
+	end
+	local consoleClosed = nil
+	if payload and (payload.closeConsole or payload.wakePhysics or payload.nudge or payload.startEngine) then
+		-- Command Console steals WASD; hide it so drive keys reach the vehicle.
+		local cons = nil
+		if UIManager and UIManager.getDebugConsole then
+			cons = UIManager.getDebugConsole()
+		end
+		if not cons and UIManager then
+			cons = UIManager.debugConsole
+		end
+		if not cons and UIDebugConsole then
+			cons = UIDebugConsole.instance
+		end
+		if cons and cons.setVisible then
+			cons:setVisible(false)
+			consoleClosed = true
+		end
+	end
+	local physics = nil
+	if payload and payload.wakePhysics then
+		if v.setPhysicsActive then
+			v:setPhysicsActive(true)
+		end
+		physics = { woke = true, phys = v:isPhysicsActive() }
+	end
+	local started = nil
+	if payload and payload.startEngine then
+		v:setKeysInIgnition(true)
+		if v.tryStartEngine then
+			v:tryStartEngine(true)
+		end
+		started = { keys = v:isKeysInIgnition(), running = v:isEngineRunning() }
+	end
+	local cruise = nil
+	if payload and payload.cruise ~= nil then
+		local spd = tonumber(payload.cruise)
+		if not spd or spd <= 0 then
+			v:setRegulator(false)
+			v:setRegulatorSpeed(0)
+			cruise = { on = false }
+		else
+			if v.setPhysicsActive then
+				v:setPhysicsActive(true)
+			end
+			v:setRegulatorSpeed(spd)
+			v:setRegulator(true)
+			if v.changeTransmission and TransmissionNumber then
+				v:changeTransmission(TransmissionNumber.Speed1)
+			end
+			cruise = { on = true, speed = spd, letter = v:getTransmissionNumberLetter() }
+		end
+	end
+	local nudged = nil
+	if payload and payload.nudge then
+		local force = tonumber(payload.nudge) or 2.0
+		local fwd = Vector3f.new()
+		v:getForwardVector(fwd)
+		if v.setPhysicsActive then
+			v:setPhysicsActive(true)
+		end
+		local speedBefore = v:getCurrentSpeedKmHour()
+		local physBefore = v:isPhysicsActive()
+		-- Same path as land-mine / jump impulses.
+		v:applyImpulseGeneric(v:getX(), v:getY(), v:getZ(), fwd:x(), 0, fwd:z(), force)
+		nudged = {
+			force = force,
+			fx = fwd:x(),
+			fz = fwd:z(),
+			speedBefore = speedBefore,
+			physBefore = physBefore,
+			physAfter = v:isPhysicsActive(),
+		}
+	end
+	local out = diagnose(player, v)
+	out.restored = restored
+	out.forcedBand = forcedBand
+	out.forceVid = forceVid
+	out.gaveKey = gaveKey
+	out.hidTires = hidTires
+	out.trackRotate = trackRotate
+	out.physics = physics
+	out.started = started
+	out.nudged = nudged
+	out.cruise = cruise
+	out.consoleClosed = consoleClosed
+	if nudged then
+		out.speedAfter = v:getCurrentSpeedKmHour()
+	end
+	return out
 end
 
 local function runForce(_payload)
@@ -172,13 +417,10 @@ local function runForce(_payload)
 		return { ok = false, error = "no CrawlerDozer nearby" }
 	end
 	local before = diagnose(player, v)
+	-- Always driver seat for debug enter.
 	local seat = 0
-	if before.seat1 and before.seat0 then
-		local d0 = before.seat0.distToOutside or 999
-		local d1 = before.seat1.distToOutside or 999
-		if d1 < d0 then
-			seat = 1
-		end
+	if payload and payload.seat ~= nil then
+		seat = tonumber(payload.seat) or 0
 	end
 	ISVehicleMenu.onEnterAux(player, v, seat)
 	return {
