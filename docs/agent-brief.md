@@ -2,7 +2,7 @@
 
 ## What It Does
 
-Adds a Caterpillar **D4H OROPS** crawler dozer (`Base.CrawlerDozer`) that the player can spawn, enter, and drive on B42.20. Slow, high-mass, tank-like handling. Admin/debug spawn only in v1. Blade push knocks trees; belts animate with speed.
+Adds a Caterpillar **D4H LGP** forestry OROPS with Cat 54 winch crawler dozer (`Base.CrawlerDozer`) that the player can spawn, enter, and drive on B42.20. Slow, high-mass, tank-like handling. Admin/debug spawn only in v1. Blade push knocks trees; belts animate with speed; rear winch recovers vehicles out to 15 tiles via the `V` radial.
 
 ## Build Support
 
@@ -20,21 +20,28 @@ Adds a Caterpillar **D4H OROPS** crawler dozer (`Base.CrawlerDozer`) that the pl
 - **Vehicle script:** `media/scripts/vehicle_crawlerdozer.txt` — `Base.CrawlerDozer`
 - **Mesh:** `media/models_X/vehicles/vehicle_CrawlerDozer.fbx`, `vehicles_WheelCrawlerDozer.fbx`, `vehicle_CrawlerDozer_Track_{L,R}.fbx`
 - **Textures:** `media/textures/Vehicles/vehicle_crawlerdozer_{shell,mask,lights,wheel}.png`
-- **Track driver:** `media/lua/client/CrawlerDozer/TrackAnim.lua`
+- **Track driver:** `media/lua/client/CrawlerDozer/TrackAnim.lua` (per-side bands from `trackRatesKmh`)
+- **Blade hinge:** `media/lua/client/CrawlerDozer/BladeAnim.lua` + `BladeControl.lua` — three poses Up/Ground/Dig via DumpTruck-style offset/rotate; mesh `vehicle_CrawlerDozer_Blade.fbx`
+- **Steer assist:** `media/lua/client/CrawlerDozer/SteerAssist.lua` — low-speed yaw via `addImpulse`
+- **Grounded crush:** `media/lua/client/CrawlerDozer/ZombieCrush.lua` + `media/lua/server/CrawlerDozer/ZombieCrushServer.lua` — prone + ragdoll settle under the hull; `corpseSize` on corpses
+- **Cab dwell meter:** `media/lua/client/CrawlerDozer/CabDwell.lua` + `media/lua/server/CrawlerDozer/CabDwellServer.lua` + shared `CabDwell.lua` — upright zeds at left-side `SeatFrontLeft` fill pressure; breach clears `DoorFrontLeft` inventory item for vanilla left-side seated bites; raise blade + >3 km/h clears
+- **Recovery winch:** `media/lua/client/CrawlerDozer/WinchControl.lua` + `media/lua/server/CrawlerDozer/WinchServer.lua` — Cat 54 mesh + `attachment winchfairlead` / drawbar `trailer`; 15-tile grab→hook→reel via `V` radial; constants in `CrawlerDozerConfig.lua`
+- **Winch mesh:** `docs/fairlead-redesign.md` — open yellow case, compact fairlead + 4-roller throat (Allied Fig 4/5 / D4H TSK)
 - **Track init:** `media/lua/server/Vehicles/CrawlerDozerVehicles.lua` — `CrawlerDozer.Init.Track`
 - **Deploy:** `./scripts/deploy.sh` → `~/Zomboid/mods/CrawlerDozer/`
 
 ## Track animation
 
 - **Orientation baseline:** `docs/track-orientation.md` — PZ crawl shreds on unparented oval-rest location keys (rotate `0` or compensator). Papa M113 = linked straight-rest chain + `0 180 0`; next is that pattern. Inner face → `Vehicle_bone`; shoe tips axis-aligned.
-- **Pipeline:** `blender -b --python models/build_dozer.py` then `python3 scripts/paint_textures.py`. Body in `vehicle_CrawlerDozer.fbx`; each belt is its own skinned FBX. 29 shoes/side (AnimationTrack cap 60 per part).
+- **Pipeline:** `blender -b --python models/build_shoe_ref.py` (lit shoe PNGs); `blender -b --python models/build_dozer.py` then `python3 scripts/paint_textures.py`. Body in `vehicle_CrawlerDozer.fbx`; each belt is its own skinned FBX. ~41 shoes/side from CR4358 pitch (AnimationTrack cap 60 per part).
 - **Parts:** `TrackLeft` / `TrackRight`, `category = nodisplay`, `model Default` → those meshes (`static = FALSE`); `Init.Track` shows them; `TrackAnim` drives bands.
-- **Bands (km/h → anim id):** `|v|<0.3` Static; 0.3–1.5 / 1.5–3 / 3–4.5 / 4.5–6 / >6 → Fwd1–5 or Rev1–5. Fwd* use `reverse = TRUE`. Rates `0.5 / 0.75 / 1.25 / 1.75 / 2.5`.
+- **Bands (km/h → anim id):** per side from `trackRatesKmh` (speed ± steering). `|v|<0.3` Static; 0.3–1.5 / 1.5–3 / 3–4.5 / 4.5–6 / >6 → Fwd1–5 or Rev1–5. Fwd* use `reverse = TRUE`. Rates `0.5 / 0.75 / 1.25 / 1.75 / 2.5`.
+- **Handling knobs:** `steeringClamp = 0.40`, `wheelFriction = 1.9`, `brakingForce = 180`; yaw assist constants in `CrawlerDozerConfig.lua`.
 - **Physics freeze:** `docs/recovery-plan.md` — do not change `model.offset.y` / `mass` / wheel Y for track work.
 
 ## References
 
-- Real-world target: Caterpillar D4H OROPS (high-drive tracks, open ROPS + canopy, 6-way blade)
-- Reference listing: EquipmentFacts Cat D4H (6-way blade, OROPS, canopy, winch)
+- Real-world target: Caterpillar D4H LGP forestry OROPS with Cat 54 winch + short arch (wide LGP tracks, framed screens + yellow sweeps + roof mesh, 6-way blade, rear drawbar)
+- Photo refs: `docs/reference/` (also linked from `docs/requirements.md`)
 - Script structure from DumpTruck / vanilla OffRoad
 - Workspace: `reference/general/pz-modding-knowledge.md`

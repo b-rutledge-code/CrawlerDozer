@@ -1,4 +1,5 @@
 -- Speed-banded track clips for every CrawlerDozer near the local player.
+-- Left/right bands follow differential track rates (speed ± steering).
 
 require "CrawlerDozer/CrawlerDozerConfig"
 
@@ -7,7 +8,8 @@ CrawlerDozer._skipTrackAnim = false
 -- Per-vehicle debug band override (never global — each dozer keeps its own Track_Run state).
 CrawlerDozer._forceTrackBandById = CrawlerDozer._forceTrackBandById or {}
 
-local PARTS = { "TrackLeft", "TrackRight" }
+local LEFT_PARTS = { "TrackLeft", "SprocketLeft" }
+local RIGHT_PARTS = { "TrackRight", "SprocketRight" }
 local REASSERT_MS = 3000
 local stateById = {}
 
@@ -41,9 +43,9 @@ local function vehicleId(vehicle)
 	return tostring(vehicle)
 end
 
-local function playBand(vehicle, band)
-	for i = 1, #PARTS do
-		local part = vehicle:getPartById(PARTS[i])
+local function playSide(vehicle, parts, band)
+	for i = 1, #parts do
+		local part = vehicle:getPartById(parts[i])
 		if part then
 			part:setModelVisible("Default", true)
 			vehicle:playPartAnim(part, band)
@@ -55,14 +57,29 @@ local function updateDozer(vehicle, now)
 	local id = vehicleId(vehicle)
 	local st = stateById[id]
 	if not st then
-		st = { band = nil, lastPlay = 0 }
+		st = { left = nil, right = nil, lastPlay = 0 }
 		stateById[id] = st
 	end
 	local forced = CrawlerDozer._forceTrackBandById[id]
-	local band = forced or bandForSpeed(CrawlerDozer.forwardKmh(vehicle))
-	if band ~= st.band or (now - st.lastPlay) >= REASSERT_MS then
-		playBand(vehicle, band)
-		st.band = band
+	local leftBand
+	local rightBand
+	if forced then
+		leftBand = forced
+		rightBand = forced
+	else
+		local leftKmh, rightKmh = CrawlerDozer.trackRatesKmh(vehicle)
+		leftBand = bandForSpeed(leftKmh)
+		rightBand = bandForSpeed(rightKmh)
+	end
+	local due = (now - st.lastPlay) >= REASSERT_MS
+	if leftBand ~= st.left or due then
+		playSide(vehicle, LEFT_PARTS, leftBand)
+		st.left = leftBand
+		st.lastPlay = now
+	end
+	if rightBand ~= st.right or due then
+		playSide(vehicle, RIGHT_PARTS, rightBand)
+		st.right = rightBand
 		st.lastPlay = now
 	end
 end

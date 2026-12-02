@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Paint the crawler dozer textures onto the UV charts written by models/build_dozer.py.
 
-Reads models/atlas.json and writes four PNGs into the mod's textures/Vehicles folder:
-shell (colour), mask (damage / light zones), lights (lit lamp colours) and wheel.
-Run build_dozer.py in Blender first whenever the mesh changes, then run this.
+Reads models/atlas.json and writes PNGs into the mod's textures/Vehicles folder:
+shell (colour), mask (damage / light zones), lights (lit lamp colours), wheel,
+and the paid-out winch cable strip. Run build_dozer.py in Blender first whenever
+the mesh changes, then run this.
 """
 import json
 import math
@@ -118,6 +119,19 @@ for name, color in (("yellow", YELLOW), ("yellow_dark", YELLOW_DARK), ("black", 
                     ("dark", DARK), ("steel", STEEL)):
     Chart(name).fill(color)
 
+# Fairlead mouth rollers: greasy steel with grain (yellow frame stays plain yellow).
+ch = Chart("fairlead_roll")
+ch.fill((88, 86, 82))
+ch.shade(0, 0, ch.width, ch.height * 0.4, STEEL_LIGHT, 130, 0)
+ch.shade(0, ch.height * 0.55, ch.width, ch.height, (52, 50, 46), 0, 120)
+for i in range(14):
+    v = (i + 0.4) / 14.0 * ch.height
+    ch.line([(0.01, v), (ch.width - 0.01, v)],
+            STEEL_LIGHT if i % 2 == 0 else (68, 66, 62), 0.005)
+ch.streaks(35, (110, 108, 102), 90, length=(0.06, 0.18), width=0.005)
+ch.streaks(10, RUST, 45, length=(0.03, 0.10), width=0.005)
+ch.streaks(8, MUD, 40, length=(0.04, 0.12), width=0.006)
+
 # --- Track side: belt edge, sprocket, idlers, rollers, roller frame ---------------
 T = ATLAS["track"]
 ch = Chart("track_side")
@@ -159,39 +173,56 @@ ch.circle(u, v, 0.08, fill=YELLOW_DARK, outline=DARK)
 bolts(ch, [(u + 0.15 * math.cos(a), v + 0.15 * math.sin(a)) for a in [math.pi * k / 5 for k in range(10)]], r=0.014)
 ch.shade(0, 0, ch.width, 0.45, MUD, 150, 0)
 
-# --- Track belt: grouser bars along the shoe run ------------------------------------
+# --- Track belt: CR4358 overlapping shoes + centered grouser (atlas) ----------------
 ch = Chart("track_belt")
 ch.fill((50, 48, 45))
-pitch = T["perimeter"] / 39 * T["belt_u"]           # 39 shoes per side
-for k in range(40):
+n_shoes = T["shoe_count"]
+pitch = T["pitch"] * T["belt_u"]
+grouser_w = T.get("grouser_w", 0.035) * T["belt_u"]
+seam = max(0.004, 0.5 * (T.get("plate_len", T["pitch"]) - T["pitch"]) * T["belt_u"])
+for k in range(n_shoes):
     u = k * pitch
-    ch.rect(u + pitch * 0.30, 0.02, u + pitch * 0.62, ch.height - 0.02, fill=(104, 101, 95))
-    ch.rect(u, 0.0, u + pitch * 0.10, ch.height, fill=(24, 24, 23))
+    ch.rect(u, 0.0, u + pitch, ch.height, fill=(92, 89, 84))                 # plate body
+    ch.rect(u, 0.0, u + seam, ch.height, fill=(36, 35, 34))                  # lead overhang seam
+    ch.rect(u + pitch - seam * 0.6, 0.0, u + pitch, ch.height, fill=(40, 39, 38))
+    gu0 = u + 0.5 * pitch - 0.5 * grouser_w
+    gu1 = u + 0.5 * pitch + 0.5 * grouser_w
+    ch.rect(gu0, 0.04, gu1, ch.height - 0.04, fill=(110, 106, 100))         # grouser ridge (H)
+    ch.rect(gu0, 0.04, gu0 + 0.004, ch.height - 0.04, fill=(48, 47, 46))
+    ch.rect(gu1 - 0.004, 0.04, gu1, ch.height - 0.04, fill=(48, 47, 46))
 ch.rect(0, 0, ch.width, 0.025, fill=(34, 33, 32))
 ch.rect(0, ch.height - 0.025, ch.width, ch.height, fill=(34, 33, 32))
 ch.streaks(120, MUD, 120, length=(0.03, 0.15), width=0.03)
 
-# --- Blade: rusty moldboard front, yellow ribbed back --------------------------------
+# --- Blade: worn steel moldboard front, yellow ribbed back ----------------------------
 ch = Chart("blade_front")
-ch.fill(RUST)
-ch.shade(0, 0, ch.width, ch.height * 0.55, (140, 122, 104), 170, 0)
-ch.streaks(260, (64, 44, 30), 110, length=(0.15, 0.7), width=0.02)
-ch.streaks(160, (150, 128, 104), 90, length=(0.1, 0.5), width=0.012)
-ch.rect(0, ch.height - 0.07, ch.width, ch.height, fill=(74, 52, 36))
-ch.rect(0, 0, ch.width, 0.11, fill=(84, 80, 76))
-ch.line([(0, 0.11), (ch.width, 0.11)], (40, 36, 32), 0.012)
-bolts(ch, [(0.12 + 0.22 * k, 0.055) for k in range(13)], r=0.016, fill=(44, 42, 40))
-ch.rect(0, 0, 0.05, ch.height, fill=(74, 56, 42))
-ch.rect(ch.width - 0.05, 0, ch.width, ch.height, fill=(74, 56, 42))
+ch.fill(STEEL)
+ch.shade(0, 0, ch.width, ch.height * 0.5, STEEL_LIGHT, 160, 0)
+ch.shade(0, ch.height * 0.5, ch.width, ch.height, (66, 64, 60), 0, 120)
+ch.streaks(140, (78, 76, 72), 100, length=(0.25, 0.8), width=0.008)
+ch.streaks(90, (120, 118, 112), 70, length=(0.15, 0.55), width=0.006)
+ch.streaks(25, (110, 68, 40), 60, length=(0.06, 0.22), width=0.008)    # sparse rust flecks
+ch.rect(0, ch.height - 0.07, ch.width, ch.height, fill=(78, 76, 72))   # top lip
+ch.rect(0, 0, ch.width, 0.11, fill=(88, 86, 82))                       # cutting edge
+ch.line([(0, 0.11), (ch.width, 0.11)], (48, 46, 44), 0.012)
+n_bolts = 12
+bolt_m = 0.11
+bolt_step = (ch.width - 2 * bolt_m) / (n_bolts - 1)
+bolts(ch, [(bolt_m + bolt_step * k, 0.055) for k in range(n_bolts)], r=0.016, fill=(44, 42, 40))
+ch.rect(0, 0, 0.05, ch.height, fill=(70, 68, 64))
+ch.rect(ch.width - 0.05, 0, ch.width, ch.height, fill=(70, 68, 64))
+ch.shade(0, 0, ch.width, 0.14, MUD, 70, 0)
 
 ch = Chart("blade_back")
 ch.fill(YELLOW)
 for v in (0.30, 0.72):
     ch.rect(0, v - 0.035, ch.width, v + 0.035, fill=YELLOW_DARK)
     ch.line([(0, v + 0.035), (ch.width, v + 0.035)], YELLOW_LIGHT, 0.01)
-for u in (0.35, 1.05, 1.85, 2.55):
+for f in (0.12, 0.36, 0.64, 0.88):
+    u = f * ch.width
     ch.rect(u - 0.03, 0.1, u + 0.03, ch.height - 0.05, fill=YELLOW_DARK)
-ch.rect(1.15, 0.25, 1.75, 0.85, fill=YELLOW_DARK, outline=DARK, width=0.012)
+cu = ch.width / 2
+ch.rect(cu - 0.3, 0.25, cu + 0.3, 0.85, fill=YELLOW_DARK, outline=DARK, width=0.012)
 ch.rect(0, 0, ch.width, 0.09, fill=(84, 80, 76))
 ch.streaks(50, RUST, 90, length=(0.1, 0.4), width=0.015)
 ch.shade(0, 0, ch.width, 0.4, MUD, 120, 0)
@@ -216,7 +247,7 @@ ch.line([(0.10, 0), (0.10, ch.height)], YELLOW_DARK, 0.01)
 ch.line([(ch.width - 0.10, 0), (ch.width - 0.10, ch.height)], YELLOW_DARK, 0.01)
 ch.line([(0.42, 0.05), (0.42, ch.height - 0.05)], YELLOW_DARK, 0.01)
 ch.circle(0.27, 0.60, 0.085, fill=DARK, outline=BLACK)
-ch.circle(0.59, 0.35, 0.12, fill=DARK, outline=BLACK)
+ch.circle(0.44, 0.32, 0.075, fill=DARK, outline=BLACK)
 ch.rect(0.14, 0.95, 0.70, 1.20, outline=YELLOW_DARK, width=0.01)
 ch.streaks(30, RUST, 70, length=(0.05, 0.2))
 
@@ -245,7 +276,6 @@ for name in ("console_l", "console_r"):
     ch.fill(YELLOW)
     ch.rect(0, 0.035, ch.width, 0.075, fill=BLACK)
     ch.rect(0.03, 0.10, ch.width - 0.03, ch.height - 0.03, outline=YELLOW_DARK, width=0.012)
-    ch.text(0.50, 0.215, "D4H", 0.19, BLACK)
     ch.streaks(30, RUST, 80, length=(0.04, 0.15))
 
 ch = Chart("rear")
@@ -256,38 +286,55 @@ ch.rect(0.14, 0.34, 0.50, 0.50, fill=BLACK)
 ch.streaks(40, RUST, 90, length=(0.05, 0.25))
 ch.shade(0, 0, ch.width, 0.2, MUD, 90, 0)
 
+# Cat 54 case cheek rears (open throat between): yellow cheeks, bolt row, mud lip.
 ch = Chart("winch")
-ch.fill(DARK)
-ch.rect(0.0, 0.0, 0.10, ch.height, fill=YELLOW_DARK)
-ch.rect(ch.width - 0.10, 0.0, ch.width, ch.height, fill=YELLOW_DARK)
-ch.rect(0.12, 0.10, ch.width - 0.12, 0.38, fill=STEEL)
-v = 0.115
-while v < 0.375:
-    ch.line([(0.12, v), (ch.width - 0.12, v)], (60, 58, 55), 0.008)
-    v += 0.026
-ch.rect(0.26, 0.0, ch.width - 0.26, 0.07, fill=BLACK)
+ch.fill(YELLOW)
+ch.rect(0.0, 0.0, 0.12, ch.height, fill=YELLOW_DARK)
+ch.rect(ch.width - 0.12, 0.0, ch.width, ch.height, fill=YELLOW_DARK)
+ch.rect(0.10, 0.08, 0.22, 0.42, fill=(55, 52, 48))
+ch.rect(ch.width - 0.22, 0.08, ch.width - 0.10, 0.42, fill=(55, 52, 48))
+bolts(ch, [(0.14, 0.18 + 0.10 * k) for k in range(3)], r=0.015, fill=(150, 40, 30))
+bolts(ch, [(ch.width - 0.14, 0.18 + 0.10 * k) for k in range(3)], r=0.015, fill=(150, 40, 30))
+ch.rect(0.08, 0.0, ch.width - 0.08, 0.08, fill=BLACK)
+ch.shade(0.08, 0.0, ch.width - 0.08, 0.12, MUD, 70, 0)
+ch.streaks(20, RUST, 40, length=(0.04, 0.15))
 
-# --- ROPS: canopy roof, screens, work lamps -----------------------------------------------
+# Spooled winch drum: tight coils across u, diagonal braid ticks, grease/rust.
+ch = Chart("winch_drum")
+ch.fill((52, 50, 46))
+n_coils = 15
+coil_pitch = ch.width / n_coils
+for i in range(n_coils):
+    u_c = (i + 0.5) * coil_pitch
+    ridge = 0.38 * coil_pitch
+    for step in range(12):
+        t = step / 11.0
+        # Round coil cross-section: dark crevice → bright crest → dark.
+        shade = 0.35 + 0.65 * math.sin(math.pi * t)
+        col = (int(70 + 95 * shade), int(68 + 92 * shade), int(62 + 88 * shade))
+        u0 = u_c - ridge + 2 * ridge * t
+        ch.rect(u0, 0.0, u0 + 2 * ridge / 11 + 0.001, ch.height, fill=col)
+    # Crevice between coils.
+    ch.rect(u_c + ridge - 0.004, 0.0, u_c + ridge + 0.004, ch.height, fill=(28, 26, 24))
+# Fine helical braid ticks (seamless in v).
+for i in range(n_coils):
+    u_c = (i + 0.5) * coil_pitch
+    for k in range(8):
+        v0 = k / 8.0 * ch.height
+        v1 = (k + 0.55) / 8.0 * ch.height
+        ch.line([(u_c - 0.008, v0), (u_c + 0.010, v1)], (120, 116, 110), 0.006)
+        ch.line([(u_c - 0.002, v0), (u_c + 0.016, v1)], (55, 52, 48), 0.004)
+ch.shade(0.0, 0.0, ch.width, ch.height * 0.25, (20, 18, 16), 90, 0)
+ch.shade(0.0, ch.height * 0.75, ch.width, ch.height, (20, 18, 16), 0, 70)
+ch.streaks(18, RUST, 55, length=(0.03, 0.12), width=0.008)
+
+# --- ROPS: canopy roof, work lamps (screens are 3D bars on the body mesh) ---------------
 ch = Chart("canopy_top")
 ch.fill(YELLOW)
 ch.rect(0.05, 0.05, ch.width - 0.05, ch.height - 0.05, outline=YELLOW_DARK, width=0.02)
 for u in (0.67, 1.33):
     ch.line([(u, 0.08), (u, ch.height - 0.08)], YELLOW_DARK, 0.015)
 ch.streaks(30, RUST, 55, length=(0.05, 0.25), width=0.02)
-
-for name in ("screen", "screen_side"):
-    ch = Chart(name)
-    ch.fill((22, 22, 22))
-    step = 0.075
-    u = step / 2
-    while u < ch.width:
-        ch.line([(u, 0), (u, ch.height)], (86, 84, 78), 0.012)
-        u += step
-    v = step / 2
-    while v < ch.height:
-        ch.line([(0, v), (ch.width, v)], (86, 84, 78), 0.012)
-        v += step
-    ch.rect(0, 0, ch.width, ch.height, outline=(40, 40, 38), width=0.04)
 
 LAMPS = {"lamp_fl": (222, 218, 196), "lamp_fr": (222, 218, 196), "lamp_rl": (150, 38, 30), "lamp_rr": (150, 38, 30)}
 for name, lens in LAMPS.items():
@@ -336,4 +383,50 @@ lights.save(os.path.join(OUT, "vehicle_crawlerdozer_lights.png"))
 # --- Wheel: the hidden roller that stands in for the game wheel ---------------------------------------
 Image.new("RGBA", (64, 64), (58, 56, 53, 255)).save(os.path.join(OUT, "vehicle_crawlerdozer_wheel.png"))
 
-print("painted shell, mask, lights, wheel at %d px/m into %s" % (D, OUT))
+# --- Paid-out winch cable: seamless braided round wire-rope strip (128x16) ----------------------------
+def paint_winch_cable_strip():
+    """128x16 RGBA strip: round steel silhouette + fine low-contrast helical hatch.
+
+    Dominant look is a thin cylinder (dark edges, soft highlight). Braid is a subtle
+    high-frequency diagonal tick — not bold candy-cane lays.
+    """
+    out_w, out_h = 128, 16
+    ss = 4
+    w, h = out_w * ss, out_h * ss
+    px = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    # Many fine strands across the period; twist couples lightly to radial.
+    n_strands = 18
+    for y in range(h):
+        rad = ((y + 0.5) / h - 0.5) * 2.0
+        abs_r = abs(rad)
+        # Narrower opaque core (~55% of strip) with soft AA margins.
+        if abs_r > 0.78:
+            continue
+        edge = max(0.0, min(1.0, (0.78 - abs_r) / 0.16))
+        cyl = max(0.0, 1.0 - abs_r ** 1.35)
+        highlight = math.exp(-((rad + 0.16) ** 2) / (2 * 0.11 ** 2))
+        base = 0.48 + 0.30 * cyl + 0.22 * highlight
+        for x in range(w):
+            u = (x + 0.5) / w
+            # Fine helical hatch: low amplitude so it reads as grain, not stripes.
+            phase = (u * n_strands + rad * 0.55) % 1.0
+            hatch = 0.04 * math.sin(phase * 2.0 * math.pi)
+            # Second finer counter-lay for braid cross.
+            phase2 = (u * (n_strands * 0.5) - rad * 0.35 + 0.25) % 1.0
+            hatch -= 0.025 * math.sin(phase2 * 2.0 * math.pi)
+            lum = min(0.90, max(0.28, base + hatch))
+            a = int(255 * edge)
+            c = int(255 * lum)
+            px.putpixel((x, y), (c, max(0, c - 2), max(0, c - 5), a))
+    rgb = px.convert("RGB")
+    alpha = px.getchannel("A")
+    # Tiny sharpen so fine hatch survives LANCZOS downsample.
+    rgb = rgb.filter(ImageFilter.UnsharpMask(radius=ss * 0.25, percent=55, threshold=3))
+    px = Image.merge("RGBA", (*rgb.split(), alpha))
+    out = px.resize((out_w, out_h), Image.LANCZOS)
+    out.save(os.path.join(OUT, "crawlerdozer_winch_cable.png"))
+
+
+paint_winch_cable_strip()
+
+print("painted shell, mask, lights, wheel, winch cable at %d px/m into %s" % (D, OUT))

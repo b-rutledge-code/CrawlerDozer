@@ -1,30 +1,51 @@
--- Open-cab doors: same part/item as a car door so E can enter, but never locked.
+-- Open-cab doors: installed + unlocked for enter, kept closed so VehicleDoorAlarm does not chime.
+-- GasTank: vanilla burn with elapsedMinutes scaled by FUEL_CONSUMPTION_MUL.
+-- DoorFrontLeft item is also the dwell-meter breach gate — Init always restores it.
+require "CrawlerDozer/CrawlerDozerConfig"
+require "CrawlerDozer/CabDwell"
+
 CrawlerDozer = CrawlerDozer or {}
 CrawlerDozer.Create = CrawlerDozer.Create or {}
 CrawlerDozer.Init = CrawlerDozer.Init or {}
+CrawlerDozer.Update = CrawlerDozer.Update or {}
 CrawlerDozer.InstallComplete = CrawlerDozer.InstallComplete or {}
 
-function CrawlerDozer.Create.Door(vehicle, part)
-	VehicleUtils.createPartInventoryItem(part)
+-- Replaces Vehicles.Update.GasTank on this vehicle. Same formula; thirstier clock.
+function CrawlerDozer.Update.GasTank(vehicle, part, elapsedMinutes)
+	Vehicles.Update.GasTank(vehicle, part, elapsedMinutes * CrawlerDozer.FUEL_CONSUMPTION_MUL)
+end
+
+local function setupOpenCabDoor(part)
 	local door = part:getDoor()
 	if door then
-		door:setOpen(true)
+		door:setOpen(false)
 		door:setLocked(false)
 		door:setLockBroken(false)
 	end
+end
+
+function CrawlerDozer.Create.Door(vehicle, part)
+	VehicleUtils.createPartInventoryItem(part)
+	setupOpenCabDoor(part)
 end
 
 function CrawlerDozer.Init.Door(vehicle, part)
 	Vehicles.Init.Door(vehicle, part)
-	local door = part:getDoor()
-	if door then
-		door:setOpen(true)
-		door:setLocked(false)
-		door:setLockBroken(false)
+	setupOpenCabDoor(part)
+	if part:getId() == CrawlerDozer.DWELL_DOOR then
+		CrawlerDozer.restoreCabDoor(vehicle)
 	end
 end
 
 function CrawlerDozer.Init.Track(vehicle, part)
+	part:setModelVisible("Default", true)
+end
+
+function CrawlerDozer.Init.Sprocket(vehicle, part)
+	part:setModelVisible("Default", true)
+end
+
+function CrawlerDozer.Init.Blade(vehicle, part)
 	part:setModelVisible("Default", true)
 end
 

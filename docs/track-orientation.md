@@ -14,10 +14,12 @@ Do not freeze a compensator script rotate as “plant done” while crawl is ope
 2. Per-vehicle debug force is `CrawlerDozer._forceTrackBandById[vehicleId]` (global force locksteps every dozer).
 3. Non-wheel part script Y/Z are negated at render (`BaseVehicle` `rotateYZ = -1`).
 4. `animate = FALSE` on a part anim keeps the clip from driving shoe motion (rest / plant check).
-5. AnimationTrack bone cap is 60 per part; 29 shoes/side fits a per-side FBX.
+5. AnimationTrack bone cap is 60 per part; CR4358 pitch (~41 shoes/side + `Vehicle_bone`) fits a per-side FBX.
 6. **Inner closed belt face** must weight to `Vehicle_bone` (not a crawl shoe). Weighted to shoe 0 it slides as a dark “card” under Fwd/Rev; with `Vehicle_bone` it stays put (confirmed 2026-11-27).
 7. **Shoe bone tips stay armature-aligned** after plant bake. Baking rotated tips while keying armature-space `pose.location` breaks the oval on Blender reimport; axis-aligned tips + baked heads/verts keep Blender scrub on the ring.
 8. **Vehicle_bone closed side faces = INNER oval, `dark`.** Closes the belt interior. Body `track_frame` keeps `track_side` carved art.
+9. **CR4358 / LGP shoe envelope** (`models/shoe_dims.py`): `PLATE_LEN` U=0.1996, `PLATE_T` Z=0.012, `GROUSER_H` X=0.050, `GROUSER_W` H=0.035, `EDGE_ANGLE_DEG` I°=13, `SHOE`=0.76, `CHAIN_PITCH`=0.1715 → `SHOE_COUNT = round(PERIM/CHAIN_PITCH)`, `SHOE_OVERLAP = PLATE_LEN − PITCH`, `SHOE_STEP = 0.0015`. Lit orthographics: `models/_preview/shoe_{side,end,top}.png` from `build_shoe_ref.py`.
+10. **Path-relative shoe frame:** each shoe uses belt tangent (+Y) and OUTER−INNER outward (+Z) at its arc so pads follow the oval (ground flat, wraps at idlers/sprocket).
 
 ## Observed (sample — not causal laws)
 

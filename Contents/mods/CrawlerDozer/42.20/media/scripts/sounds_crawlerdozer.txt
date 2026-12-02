@@ -1,0 +1,12 @@
+module Base
+{
+	sound CrawlerDozerClimbOn
+	{
+		category = Vehicle,
+		clip
+		{
+			file = media/sound/CrawlerDozerClimbOn.wav,
+			volume = 1.0,
+		}
+	}
+}

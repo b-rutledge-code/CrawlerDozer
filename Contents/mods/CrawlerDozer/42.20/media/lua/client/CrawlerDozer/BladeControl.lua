@@ -1,9 +1,15 @@
--- Blade up / blade down while driving. Gameplay reads modData.bladeDown.
--- Mesh raise/lower is later; this toggle only stores the state.
+-- Blade up / ground / dig while driving. Gameplay reads modData.bladeHeight;
+-- BladeAnim interpolates the mesh to the matching pose.
 
 require "CrawlerDozer/CrawlerDozerConfig"
 
 CrawlerDozer = CrawlerDozer or {}
+
+local HALO = {
+	[CrawlerDozer.BLADE_HEIGHT_UP] = "Blade raising",
+	[CrawlerDozer.BLADE_HEIGHT_GROUND] = "Blade ground level",
+	[CrawlerDozer.BLADE_HEIGHT_DIG] = "Blade digging",
+}
 
 local function registerBladeKey()
 	if not keyBinding then
@@ -15,25 +21,25 @@ local function registerBladeKey()
 		end
 	end
 	table.insert(keyBinding, { value = "[Crawler Dozer]" })
-	table.insert(keyBinding, { value = CrawlerDozer.BLADE_KEY, key = Keyboard.KEY_N })
+	table.insert(keyBinding, { value = CrawlerDozer.BLADE_KEY, key = Keyboard.KEY_LBRACKET })
 end
 
 registerBladeKey()
 
-local function applyBlade(vehicle, down)
-	vehicle:getModData().bladeDown = down
+local function applyBlade(vehicle, height)
+	local nextHeight = CrawlerDozer.normalizeBladeHeight(height) or CrawlerDozer.BLADE_HEIGHT_UP
+	CrawlerDozer.setBladeHeight(vehicle, nextHeight)
+	if CrawlerDozer.BladeAnim and CrawlerDozer.BladeAnim.setTarget then
+		CrawlerDozer.BladeAnim.setTarget(vehicle, nextHeight, false)
+	end
 	local player = getPlayer()
 	if player then
-		if down then
-			HaloTextHelper.addGoodText(player, "Blade down")
-		else
-			HaloTextHelper.addGoodText(player, "Blade up")
-		end
+		HaloTextHelper.addGoodText(player, HALO[nextHeight] or "Blade moving")
 	end
 	if isClient() then
 		sendClientCommand(player, CrawlerDozer.MODULE, "setBlade", {
 			vehicle = vehicle:getId(),
-			bladeDown = down,
+			bladeHeight = nextHeight,
 		})
 	elseif isServer() and vehicle.transmitModData then
 		vehicle:transmitModData()
@@ -52,7 +58,7 @@ local function onKeyPressed(key)
 	if not CrawlerDozer.isDozer(vehicle) or vehicle:getDriver() ~= player then
 		return
 	end
-	applyBlade(vehicle, not CrawlerDozer.bladeDown(vehicle))
+	applyBlade(vehicle, CrawlerDozer.nextBladeHeight(CrawlerDozer.bladeHeight(vehicle)))
 end
 
 Events.OnKeyPressed.Add(onKeyPressed)

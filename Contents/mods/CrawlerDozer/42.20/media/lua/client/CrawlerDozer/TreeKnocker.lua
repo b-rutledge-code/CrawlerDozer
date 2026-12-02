@@ -1,4 +1,4 @@
--- Driver OnTick: blade-down push (size-scaled knock) and dirt scrape under the scoop.
+-- Driver OnTick: blade-dig push (size-scaled knock) and dirt scrape under the scoop.
 
 require "CrawlerDozer/CrawlerDozerConfig"
 
@@ -10,10 +10,30 @@ local warnedMissingBlade = false
 local pushLocal = nil
 local scrapeMs = 0
 local SCRAPE_INTERVAL_MS = 200
+-- Hit_Tree_Shudder lasts ~45–60 ticks; refresh before it dies.
+-- RenderEffectType is not Lua-exposed; WeaponHitEffects is the client entry point.
+local SHAKE_REFRESH_MS = 900
 -- Trunk contact: the blade attachment square only.
 local PROBE_FORWARD = 0
 local PROBE_SIDE = 0
 local SCRAPE_SIDE = 1
+
+local function shakeTree(tree, now, force)
+	if not tree or not tree.WeaponHitEffects then
+		return
+	end
+	local player = getPlayer()
+	if not player then
+		return
+	end
+	if not force and pushLocal and pushLocal.lastShakeMs and (now - pushLocal.lastShakeMs) < SHAKE_REFRESH_MS then
+		return
+	end
+	tree:WeaponHitEffects(player, nil)
+	if pushLocal then
+		pushLocal.lastShakeMs = now
+	end
+end
 
 local function sendAuth(command, args)
 	local player = getPlayer()
@@ -31,6 +51,8 @@ local function sendAuth(command, args)
 		CrawlerDozer.Server.pushTree(player, args)
 	elseif command == "knockTree" then
 		CrawlerDozer.Server.knockTree(player, args)
+	elseif command == "cancelPush" then
+		CrawlerDozer.Server.cancelPush(player, args)
 	elseif command == "scrapeDirt" then
 		CrawlerDozer.Server.scrapeDirt(player, args)
 	end
@@ -138,13 +160,20 @@ local function findClosestTree(squares, blade)
 	return bestTree, bestSq
 end
 
-local function clearPush()
+local function clearPush(vehicle)
 	if pushLocal then
 		local cell = getCell()
 		local lockedSq = squareAt(cell, pushLocal.x, pushLocal.y, pushLocal.z)
 		local lockedTree = treeOnSquare(lockedSq)
 		if lockedTree and lockedTree.setHighlighted then
 			lockedTree:setHighlighted(false)
+		end
+		local vehicleId = pushLocal.vehicleId
+		if not vehicleId and vehicle then
+			vehicleId = vehicle:getId()
+		end
+		if vehicleId then
+			sendAuth("cancelPush", { vehicle = vehicleId })
 		end
 	end
 	pushLocal = nil
@@ -185,6 +214,13 @@ local function pushArgs(vehicle, fx, fy)
 	}
 end
 
+local function gearNumber(vehicle)
+	if vehicle and vehicle.getTransmissionNumber then
+		return vehicle:getTransmissionNumber() or 0
+	end
+	return 0
+end
+
 local function onTick()
 	local player = getPlayer()
 	if not player then
@@ -192,11 +228,11 @@ local function onTick()
 	end
 	local vehicle = player:getVehicle()
 	if not CrawlerDozer.isDozer(vehicle) or vehicle:getDriver() ~= player then
-		clearPush()
+		clearPush(vehicle)
 		return
 	end
-	if not CrawlerDozer.bladeDown(vehicle) then
-		clearPush()
+	if not CrawlerDozer.bladeFullyDig(vehicle) then
+		clearPush(vehicle)
 		return
 	end
 
@@ -204,7 +240,7 @@ local function onTick()
 	local z = math.floor(vehicle:getZ())
 	local squares = bladeSquares(vehicle, cell, z)
 	if not squares then
-		clearPush()
+		clearPush(vehicle)
 		return
 	end
 
@@ -247,28 +283,59 @@ local function onTick()
 		end
 	end
 
-	-- New pushes: crawl or jammed at 0 against the trunk. Locked pushes ignore bounce spikes.
+	-- New pushes: crawl or jammed at 0 against the trunk.
 	if not pushLocal then
-		if speed > CrawlerDozer.KNOCK_SPEED_MAX or speed < -0.3 then
+		if speed > CrawlerDozer.KNOCK_SPEED_MAX or speed < CrawlerDozer.PUSH_REVERSE_KMH then
 			return
 		end
 	end
 
-	local gas = vehicle:isGasPedalPressed()
+	local pushing = CrawlerDozer.forwardPushing(vehicle)
 
-	-- Locked push: hold for size-scaled ms unless blade up / left seat / tree gone.
+	-- Locked push: hold for size-scaled ms while still pushing forward on the trunk.
 	if pushLocal then
+		if not vehicle:isEngineRunning()
+			or gearNumber(vehicle) < 0
+			or speed < CrawlerDozer.PUSH_REVERSE_KMH
+			or speed > CrawlerDozer.KNOCK_SPEED_MAX
+			or not blade
+			or not CrawlerDozer.bladeNearTrunk(blade, pushLocal.x, pushLocal.y, CrawlerDozer.PUSH_CONTACT_HALF)
+		then
+			print(string.format(
+				"[CrawlerDozer] push cancel tree=%d,%d,%d speed=%.2f gear=%s",
+				pushLocal.x, pushLocal.y, pushLocal.z, speed, tostring(gearNumber(vehicle))
+			))
+			clearPush(vehicle)
+			return
+		end
+
+		if pushing then
+			pushLocal.lastGasMs = now
+		elseif (now - (pushLocal.lastGasMs or pushLocal.startMs)) > CrawlerDozer.PUSH_GAS_GRACE_MS then
+			print(string.format(
+				"[CrawlerDozer] push cancel gas tree=%d,%d,%d",
+				pushLocal.x, pushLocal.y, pushLocal.z
+			))
+			clearPush(vehicle)
+			return
+		end
+
 		local lockedSq = squareAt(cell, pushLocal.x, pushLocal.y, pushLocal.z)
 		local lockedTree = treeOnSquare(lockedSq)
 		if lockedTree then
 			pushLocal.lastSeenMs = now
 			keepTreeOpaque(lockedTree)
-			if gas then
+			if pushing then
+				shakeTree(lockedTree, now, false)
 				vehicle:applyImpulseFromHitPlant(lockedTree, CrawlerDozer.PUSH_IMPULSE)
 			end
 		elseif (now - (pushLocal.lastSeenMs or pushLocal.startMs)) > 750 then
 			-- Tree gone long enough → knock succeeded (or something else removed it).
-			clearPush()
+			clearPush(vehicle)
+			return
+		end
+
+		if not pushing then
 			return
 		end
 
@@ -288,10 +355,10 @@ local function onTick()
 		return
 	end
 
-	if not gas then
+	if not pushing then
 		return
 	end
-	-- Jam start: 0 km/h still locks when gas is held and the blade sits on a trunk.
+	-- Jam start: 0 km/h still locks when forward gas is held and the blade sits on a trunk.
 	if speed < 0 then
 		return
 	end
@@ -304,11 +371,12 @@ local function onTick()
 	local size = tree.getSize and tree:getSize() or 4
 	local holdMs = CrawlerDozer.pushMsForSize(size)
 	pushLocal = {
+		vehicleId = vehicle:getId(),
 		x = treeSq:getX(),
 		y = treeSq:getY(),
 		z = treeSq:getZ(),
 		startMs = now,
-		lastOkMs = now,
+		lastGasMs = now,
 		holdMs = holdMs,
 		size = size,
 	}
@@ -317,21 +385,36 @@ local function onTick()
 		pushLocal.x, pushLocal.y, pushLocal.z, speed, size, holdMs
 	))
 	keepTreeOpaque(tree)
+	shakeTree(tree, now, true)
 	vehicle:applyImpulseFromHitPlant(tree, CrawlerDozer.PUSH_IMPULSE)
 	sendAuth("pushTree", pushArgs(vehicle, fx, fy))
 end
 
-if not CrawlerDozer._treeKnockerBound then
-	CrawlerDozer._treeKnockerBound = true
-	Events.OnTick.Add(onTick)
-	-- Re-assert opaque each render tick; engine sets renderFlag during draw.
-	Events.OnRenderTick.Add(opaqueLockedTree)
-	Events.OnServerCommand.Add(function(module, command, args)
-		if module ~= CrawlerDozer.MODULE or command ~= "treeFell" or not args then
-			return
-		end
-		if CrawlerDozer.Fx then
-			CrawlerDozer.Fx.start(args.sprite, args.x, args.y, args.z, args.dirX, args.dirY)
-		end
-	end)
+local function onServerCmd(module, command, args)
+	if module ~= CrawlerDozer.MODULE or command ~= "treeFell" or not args then
+		return
+	end
+	if CrawlerDozer.Fx then
+		CrawlerDozer.Fx.start(args.sprite, args.x, args.y, args.z, args.dirX, args.dirY)
+	end
 end
+
+if CrawlerDozer._treeKnockerBound then
+	if CrawlerDozer._treeKnockerOnTick then
+		Events.OnTick.Remove(CrawlerDozer._treeKnockerOnTick)
+	end
+	if CrawlerDozer._treeKnockerOpaque then
+		Events.OnRenderTick.Remove(CrawlerDozer._treeKnockerOpaque)
+	end
+	if CrawlerDozer._treeKnockerServerCmd then
+		Events.OnServerCommand.Remove(CrawlerDozer._treeKnockerServerCmd)
+	end
+end
+CrawlerDozer._treeKnockerOnTick = onTick
+CrawlerDozer._treeKnockerOpaque = opaqueLockedTree
+CrawlerDozer._treeKnockerServerCmd = onServerCmd
+CrawlerDozer._treeKnockerBound = true
+Events.OnTick.Add(onTick)
+-- Re-assert opaque each render tick; engine sets renderFlag during draw.
+Events.OnRenderTick.Add(opaqueLockedTree)
+Events.OnServerCommand.Add(onServerCmd)

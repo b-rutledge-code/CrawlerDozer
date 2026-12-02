@@ -7,6 +7,14 @@ module Base
 		invertX = FALSE,
 		scale = 0.59,
 	}
+	/* Static blade assembly; Lua hinges offset/rotate around the C-frame rear pin. */
+	model CrawlerDozer_Blade
+	{
+		mesh = vehicles/vehicle_CrawlerDozer_Blade|CrawlerDozer_Blade,
+		shader = vehicle_multiuv,
+		invertX = FALSE,
+		scale = 0.59,
+	}
 	model WheelCrawlerDozer_L
 	{
 		mesh = vehicles/vehicles_WheelCrawlerDozer|CrawlerDozer_Wheel,
@@ -32,6 +40,23 @@ module Base
 	model CrawlerDozer_Track_R
 	{
 		mesh = vehicles/vehicle_CrawlerDozer_Track_R|CrawlerDozer_Track_R,
+		shader = vehicle_multiuv_noreflect,
+		static = FALSE,
+		invertX = FALSE,
+		scale = 0.59,
+	}
+	/* Peak drive sprockets: same plant pair / Track_Run rates as belts. */
+	model CrawlerDozer_Sprocket_L
+	{
+		mesh = vehicles/vehicle_CrawlerDozer_Sprocket_L|CrawlerDozer_Sprocket_L,
+		shader = vehicle_multiuv_noreflect,
+		static = FALSE,
+		invertX = FALSE,
+		scale = 0.59,
+	}
+	model CrawlerDozer_Sprocket_R
+	{
+		mesh = vehicles/vehicle_CrawlerDozer_Sprocket_R|CrawlerDozer_Sprocket_R,
 		shader = vehicle_multiuv_noreflect,
 		static = FALSE,
 		invertX = FALSE,
@@ -79,7 +104,6 @@ module Base
 			engineTurnOff = VehicleEngineStepVan,
 			horn = VehicleHornVan,
 			ignitionFail = VehicleIgnitionFailStepVan,
-			backSignal = VehicleBackUpBeeper,
 		}
 
 		/* Physics Y = model.scale * (extentsY/2 - CoM.y). Script rest ~0.11 → world ~0.20 → debugZ ~0.08.
@@ -95,20 +119,22 @@ module Base
 		engineQuality = 70,
 		maxSpeed = 7,
 		gearRatioCount = 3,
-		brakingForce = 150,
+		brakingForce = 180,
 		stoppingMovementForce = 4.0,
 		rollInfluence = 0.5,
-		steeringIncrement = 0.02,
-		steeringClamp = 0.15,
+		/* Clamp at maxSpeed; rest still opens to 0.9 via VehicleScript.getSteeringClamp. */
+		steeringIncrement = 0.04,
+		steeringClamp = 0.40,
 		suspensionStiffness = 400,
 		suspensionCompression = 5.5,
 		suspensionDamping = 5.5,
 		maxSuspensionTravelCm = 7,
 		suspensionRestLength = 0.20,
-		wheelFriction = 2.2,
+		/* High grip for tracks; slightly under prior 2.2 so yaw can build under Ackermann. */
+		wheelFriction = 1.9,
 		frontEndHealth = 200,
 		rearEndHealth = 180,
-		seats = 2,
+		seats = 1,
 
 		/* Frozen baseline wheel Y — see docs/recovery-plan.md. */
 		wheel FrontLeft
@@ -140,10 +166,11 @@ module Base
 			width = 0.18,
 		}
 
-		template = PassengerSeat2,
-
 		passenger FrontLeft
 		{
+			door = DoorFrontLeft,
+			area = SeatFrontLeft,
+			showPassenger = true,
 			position inside
 			{
 				offset = 0.0000 0.4800 -0.3000,
@@ -151,37 +178,22 @@ module Base
 			}
 			position outside
 			{
-				offset = 0.9000 -0.0500 -0.2500,
+				/* Flush to left track outer (~0.50); was 0.90 and floated off the belt. */
+				offset = 0.7360 -0.0500 -0.2500,
 				rotate = 0.0000 0.0000 0.0000,
 				area = SeatFrontLeft,
 			}
 		}
-		passenger FrontRight
-		{
-			position inside
-			{
-				offset = -0.3200 0.4800 -0.2800,
-				rotate = 0.0000 0.0000 0.0000,
-			}
-			position outside
-			{
-				offset = -0.9000 -0.0500 -0.2500,
-				rotate = 0.0000 0.0000 0.0000,
-				area = SeatFrontRight,
-			}
-		}
+		template! = PassengerCommon,
 
 		area Engine
 		{
 			xywh = 0.0000 1.2700 1.0000 0.4500,
 		}
+		/* Left cab step — same 0.4725 box as OffRoad; center so inner edge hugs track outer (~0.50). */
 		area SeatFrontLeft
 		{
-			xywh = 1.0000 -0.2000 0.6000 0.8000,
-		}
-		area SeatFrontRight
-		{
-			xywh = -1.0000 -0.2000 0.6000 0.8000,
+			xywh = 0.7360 -0.2000 0.4725 0.4725,
 		}
 		area GasTank
 		{
@@ -205,7 +217,6 @@ module Base
 		}
 
 		template = Seat/part/SeatFrontLeft,
-		template = Seat/part/SeatFrontRight,
 
 		part Seat*
 		{
@@ -224,6 +235,18 @@ module Base
 		}
 
 		template = GasTank,
+
+		/* Vanilla GasTank burn × FUEL_CONSUMPTION_MUL (see CrawlerDozerConfig). */
+		part GasTank
+		{
+			lua
+			{
+				create = Vehicles.Create.GasTank,
+				update = CrawlerDozer.Update.GasTank,
+				checkEngine = Vehicles.CheckEngine.GasTank,
+			}
+		}
+
 		template = Battery,
 		template = Engine,
 		template = Muffler,
@@ -252,22 +275,26 @@ module Base
 			}
 		}
 
-		/* Invisible car doors so E can enter; create forces them unlocked. */
-		template = Door/part/DoorFrontLeft,
-		template = Door/part/DoorFrontRight,
-
-		part DoorFrontLeft
+		/* Blade assembly — DumpTruck bed pattern: Lua writes model offset/rotate. */
+		part Blade
 		{
 			category = nodisplay,
-			mechanicRequireKey = false,
+			model Default
+			{
+				file = CrawlerDozer_Blade,
+				offset = 0.0000 0.0000 0.0000,
+				rotate = 0.0000 0.0000 0.0000,
+			}
 			lua
 			{
-				create = CrawlerDozer.Create.Door,
-				init = CrawlerDozer.Init.Door,
-				use = Vehicles.Use.Door,
+				init = CrawlerDozer.Init.Blade,
 			}
 		}
-		part DoorFrontRight
+
+		/* Invisible left cab door so E can enter; create forces it unlocked. */
+		template = Door/part/DoorFrontLeft,
+
+		part DoorFrontLeft
 		{
 			category = nodisplay,
 			mechanicRequireKey = false,
@@ -451,6 +478,176 @@ module Base
 			}
 		}
 
+		/* Peak drive sprockets — same Track_Run bands/rates as belts (~3.14 revs/circuit). */
+		part SprocketLeft
+		{
+			category = nodisplay,
+			model Default
+			{
+				file = CrawlerDozer_Sprocket_L,
+				rotate = 90 180 180,
+			}
+			anim Static
+			{
+				anim = Track_Run,
+				animate = FALSE,
+				rate = 0.001,
+			}
+			anim Fwd1
+			{
+				anim = Track_Run,
+				reverse = TRUE,
+				loop = TRUE,
+				rate = 0.5,
+			}
+			anim Fwd2
+			{
+				anim = Track_Run,
+				reverse = TRUE,
+				loop = TRUE,
+				rate = 0.75,
+			}
+			anim Fwd3
+			{
+				anim = Track_Run,
+				reverse = TRUE,
+				loop = TRUE,
+				rate = 1.25,
+			}
+			anim Fwd4
+			{
+				anim = Track_Run,
+				reverse = TRUE,
+				loop = TRUE,
+				rate = 1.75,
+			}
+			anim Fwd5
+			{
+				anim = Track_Run,
+				reverse = TRUE,
+				loop = TRUE,
+				rate = 2.5,
+			}
+			anim Rev1
+			{
+				anim = Track_Run,
+				loop = TRUE,
+				rate = 0.5,
+			}
+			anim Rev2
+			{
+				anim = Track_Run,
+				loop = TRUE,
+				rate = 0.75,
+			}
+			anim Rev3
+			{
+				anim = Track_Run,
+				loop = TRUE,
+				rate = 1.25,
+			}
+			anim Rev4
+			{
+				anim = Track_Run,
+				loop = TRUE,
+				rate = 1.75,
+			}
+			anim Rev5
+			{
+				anim = Track_Run,
+				loop = TRUE,
+				rate = 2.5,
+			}
+			lua
+			{
+				init = CrawlerDozer.Init.Sprocket,
+			}
+		}
+		part SprocketRight
+		{
+			category = nodisplay,
+			model Default
+			{
+				file = CrawlerDozer_Sprocket_R,
+				rotate = 90 180 180,
+			}
+			anim Static
+			{
+				anim = Track_Run,
+				animate = FALSE,
+				rate = 0.001,
+			}
+			anim Fwd1
+			{
+				anim = Track_Run,
+				reverse = TRUE,
+				loop = TRUE,
+				rate = 0.5,
+			}
+			anim Fwd2
+			{
+				anim = Track_Run,
+				reverse = TRUE,
+				loop = TRUE,
+				rate = 0.75,
+			}
+			anim Fwd3
+			{
+				anim = Track_Run,
+				reverse = TRUE,
+				loop = TRUE,
+				rate = 1.25,
+			}
+			anim Fwd4
+			{
+				anim = Track_Run,
+				reverse = TRUE,
+				loop = TRUE,
+				rate = 1.75,
+			}
+			anim Fwd5
+			{
+				anim = Track_Run,
+				reverse = TRUE,
+				loop = TRUE,
+				rate = 2.5,
+			}
+			anim Rev1
+			{
+				anim = Track_Run,
+				loop = TRUE,
+				rate = 0.5,
+			}
+			anim Rev2
+			{
+				anim = Track_Run,
+				loop = TRUE,
+				rate = 0.75,
+			}
+			anim Rev3
+			{
+				anim = Track_Run,
+				loop = TRUE,
+				rate = 1.25,
+			}
+			anim Rev4
+			{
+				anim = Track_Run,
+				loop = TRUE,
+				rate = 1.75,
+			}
+			anim Rev5
+			{
+				anim = Track_Run,
+				loop = TRUE,
+				rate = 2.5,
+			}
+			lua
+			{
+				init = CrawlerDozer.Init.Sprocket,
+			}
+		}
+
 		template = Tire,
 
 		/* Physics rollers only — no tire mesh under the belts. */
@@ -548,9 +745,10 @@ module Base
 		template = Radio,
 		template = Headlight,
 
+		/* Drawbar clevis under Cat 54 case (builder y=-2.13 z=0.50 → script * 0.42). */
 		attachment trailer
 		{
-			offset = 0.0 0.04 -0.90,
+			offset = 0.0 0.04 -0.92,
 			rotate = 0.0 0.0 0.0,
 			zoffset = -1.0,
 		}
@@ -559,6 +757,13 @@ module Base
 			offset = 0.0 0.04 1.05,
 			rotate = 0.0 0.0 0.0,
 			zoffset = 1.0,
+		}
+		/* Winch throat above drawbar (cable origin is trailer XY + WINCH_FAIRLEAD_ABOVE_TRAILER). */
+		attachment winchfairlead
+		{
+			offset = 0.0 0.18 -0.91,
+			rotate = 0.0 0.0 0.0,
+			zoffset = -1.0,
 		}
 		attachment blade
 		{

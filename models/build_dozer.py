@@ -1,4 +1,4 @@
-"""Build the Caterpillar D4H OROPS crawler dozer mesh for Project Zomboid.
+"""Build the Caterpillar D4H LGP forestry OROPS (winch) crawler dozer mesh for Project Zomboid.
 
 Run inside Blender (Scripting tab > open this file > Run Script), or:
   blender -b --python models/build_dozer.py
@@ -6,14 +6,16 @@ Then repaint: python3 scripts/paint_textures.py
 
 The script:
   1. builds CrawlerDozer_Body (shell + track frames) and CrawlerDozer_Wheel,
-  2. builds per-side skinned track FBXs (unparented straight-rest shoes +
+  2. builds CrawlerDozer_Blade as its own static mesh (C-frame + moldboard),
+  3. builds per-side skinned track FBXs (unparented straight-rest shoes +
      armature-space Track_Run onto the high-drive oval),
-  3. writes models/atlas.json (the UV chart layout that scripts/paint_textures.py paints),
-  4. exports FBX files into the mod's media/models_X/vehicles folder.
+  4. builds per-side skinned peak sprocket FBXs (Track_Run spins PERIM/(2πR) turns),
+  5. writes models/atlas.json (the UV chart layout that scripts/paint_textures.py paints),
+  6. exports FBX files into the mod's media/models_X/vehicles folder.
 
-Dimensions are metres on the real machine (D4H Series II spec sheet: 4.26 m long
-with blade, 2.13 m over the tracks, 2.97 m to the top of the ROPS, 1.68 m gauge,
-460 mm shoes, 2.23 m of track on the ground, 0.376 m ground clearance).
+Dimensions are metres on the real machine (D4H Series II / LGP: 4.26 m long
+with blade, 2.97 m to the top of the ROPS, 1.68 m gauge, 760 mm LGP shoes from
+CR4358 letter map, 2.23 m of track on the ground, 0.376 m ground clearance).
 Axes while building: +X = vehicle left, +Y = forward, +Z = up, Z = 0 on the ground.
 """
 import bpy
@@ -21,9 +23,16 @@ import bmesh
 import json
 import math
 import os
+import sys
 from mathutils import Euler, Matrix, Vector
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+from shoe_dims import (
+    SHOE, PLATE_T, GROUSER_H, GROUSER_W, BELT_T, PLATE_LEN, CHAIN_PITCH,
+    SHOE_STEP, EDGE_ANGLE_DEG, EDGE_RUN,
+)
 MOD = os.path.dirname(HERE)
 MEDIA = os.path.join(MOD, "Contents", "mods", "CrawlerDozer", "42.20", "media")
 FBX_DIR = os.path.join(MEDIA, "models_X", "vehicles")
@@ -87,9 +96,8 @@ def track_data_vec(v):
     return Vector(v) * TRACK_SKELETON_DATA_SCALE
 
 # --- Machine dimensions (metres) ---------------------------------------------
+# Shoe envelope (SHOE, PLATE_*, GROUSER_*, BELT_T, SHOE_STEP, EDGE_*) from shoe_dims.py
 GAUGE = 1.68
-SHOE = 0.46
-BELT_T = 0.09                 # shoe + link thickness
 RECESS = 0.07                 # how far the undercarriage sits inside the belt edge
 IDLER_Y = 1.115               # idler centres; 2.23 m of track on the ground
 IDLER_R = 0.36
@@ -97,15 +105,27 @@ SPROCKET = (-0.60, 0.98, 0.36)   # y, z, radius (elevated final drive)
 CLEARANCE = 0.376
 BODY_REAR = -1.80
 NOSE_FRONT = 1.62             # 3.42 m without blade
-BLADE_W = 2.90
+BLADE_W = 2.584               # D4H Series II standard blade (8.5 ft)
 BLADE_FRONT = 2.46            # 4.26 m with blade
-WINCH_REAR = -2.10
+WINCH_REAR = -2.18            # drawbar clevis tip (furthest rear); case throat at -2.10
 ROPS_TOP = 2.97
 EXHAUST_TOP = 2.78
 BELT_U = 0.6                  # belt chart is compressed along its length
 
 WHEEL_R = 0.12                # hidden roller model that stands in for the game wheel
 WHEEL_W = 0.16
+
+# Forestry OROPS screens: flat 3D lattice (vehicle_multiuv has no alpha cutout).
+SCREEN_BAR = 0.012             # roof mesh strand width (in-plane)
+SCREEN_THICK = 0.008           # roof mesh strand thickness (out of plane)
+SCREEN_FRAME = 0.04            # roof / header rail size
+SCREEN_PITCH = 0.12            # cell size (readable at PZ iso; denser reads solid)
+SCREEN_Z0 = 1.72              # console / tank top
+SCREEN_Z1 = 2.87              # canopy underside
+CAB_SCREEN_BAR = 0.009         # cab wire strand width (lighter so yellow frames lead)
+CAB_SCREEN_THICK = 0.007       # cab wire strand thickness (out of plane)
+
+assert abs(PLATE_T + GROUSER_H - BELT_T) < 1e-9, "PLATE_T + GROUSER_H must equal BELT_T"
 
 def newell(pts):
     n = Vector((0.0, 0.0, 0.0))
@@ -276,8 +296,11 @@ TRACK_Y1 = max(p[0] for p in OUTER)
 TRACK_Z1 = max(p[1] for p in OUTER)
 # AnimationTrack.pose is hard-capped at 60 bones (PZ AnimationTrack.java).
 # Per-side FBX: Vehicle_bone + SHOE_COUNT must stay under 60.
-SHOE_COUNT = 29
+SHOE_COUNT = max(1, int(round(PERIM / CHAIN_PITCH)))
 PITCH = PERIM / SHOE_COUNT
+SHOE_OVERLAP = PLATE_LEN - PITCH   # U − pitch ≈ 13 mm/side overhang
+assert SHOE_OVERLAP > 0.0, "PLATE_LEN must exceed PITCH for nested shoes"
+assert 1 + SHOE_COUNT < 60, "shoe count exceeds AnimationTrack bone cap"
 TRACK_FPS = 24
 TRACK_FRAMES = 150  # one full belt circuit at rate 1.0 (Papa M113 density)
 
@@ -336,68 +359,408 @@ def declare_charts(B):
     B.planar("console_r", "x-", -0.02, 1.55, 1.36, 1.72)
     B.planar("rear", "y-", -0.50, 0.50, 0.95, 1.55)
     B.planar("winch", "y-", -0.36, 0.36, 0.50, 0.98)
+    # Spooled cable pack: width across flanges; half-circ height (maps once around = 2 visual tiles).
+    B.strip("winch_drum", 0.44, math.pi * 0.15)
     B.planar("canopy_top", "z+", -1.00, 1.00, -1.62, 0.32)
-    B.planar("screen", "y-", -0.80, 0.80, 1.95, 2.87)
-    B.planar("screen_side", "x", -1.32, -0.75, 2.15, 2.87)
     B.planar("lamp_fl", "y+", -0.75, -0.55, 2.73, 2.87)
     B.planar("lamp_fr", "y+", 0.55, 0.75, 2.73, 2.87)
     B.planar("lamp_rl", "y-", 0.55, 0.75, 2.73, 2.87)
     B.planar("lamp_rr", "y-", -0.75, -0.55, 2.73, 2.87)
-    for name in ("yellow", "yellow_dark", "black", "dark", "steel"):
+    for name in ("yellow", "yellow_dark", "black", "dark", "steel", "fairlead_roll"):
         B.swatch(name)
 
 
 def build_track_frame(B, sign):
-    """Undercarriage that stays on the body: roller frame, idler hubs, sprocket hub."""
+    """Undercarriage that stays on the body: roller frame and idler hubs.
+
+    Peak drive sprockets are separate spinning parts (see make_sprocket_object).
+    """
     cx = sign * GAUGE / 2
     xo = cx + sign * SHOE / 2
     xr_o = xo - sign * RECESS
     B.box(xr_o, xr_o + sign * 0.06, -0.95, 0.95, 0.15, 0.43, "yellow",
           faces={"x+" if sign > 0 else "x-": "track_side"}, skip="x-" if sign > 0 else "x+")
-    for cy, cz, r in ((IDLER_Y, IDLER_R, 0.20), (-IDLER_Y, IDLER_R, 0.20), (SPROCKET[0], SPROCKET[1], 0.22)):
+    for cy, cz, r in ((IDLER_Y, IDLER_R, 0.20), (-IDLER_Y, IDLER_R, 0.20)):
         B.cyl((xr_o, cy, cz), (xr_o + sign * 0.05, cy, cz), r, 10, "yellow", cap1="track_side")
 
 
+def sprocket_hub_x(sign):
+    """Outer face X of the undercarriage recess (sprocket sits here)."""
+    cx = sign * GAUGE / 2
+    xo = cx + sign * SHOE / 2
+    return xo - sign * RECESS
+
+
+def build_sprocket_faces(B, sign):
+    """Toothed drive sprocket at the high-drive peak (readable spin)."""
+    xr = sprocket_hub_x(sign)
+    thick = 0.05
+    x0, x1 = xr, xr + sign * thick
+    cy, cz, r = SPROCKET
+    hub_r = 0.14
+    tooth_n = max(8, int(round(2.0 * math.pi * r / CHAIN_PITCH)))
+    # Hub cylinder + outer rim with triangular teeth on the pitch circle.
+    B.cyl((x0, cy, cz), (x1, cy, cz), hub_r, 12, "yellow", cap1="track_side", cap0="yellow")
+    B.cyl((x0, cy, cz), (x1, cy, cz), r * 0.78, 16, "yellow",
+          cap1="track_side", cap0="yellow")
+    for k in range(tooth_n):
+        a0 = 2.0 * math.pi * k / tooth_n
+        a1 = 2.0 * math.pi * (k + 0.45) / tooth_n
+        a_mid = 0.5 * (a0 + a1)
+        y0, z0 = cy + r * 0.72 * math.cos(a0), cz + r * 0.72 * math.sin(a0)
+        y1, z1 = cy + r * 0.72 * math.cos(a1), cz + r * 0.72 * math.sin(a1)
+        yt, zt = cy + r * math.cos(a_mid), cz + r * math.sin(a_mid)
+        # Side faces (thickness) + outer cap tooth.
+        B.add([(x0, y0, z0), (x0, y1, z1), (x0, yt, zt)], "track_side",
+              hint=(sign, 0, 0) if sign > 0 else (-sign, 0, 0))
+        B.add([(x1, y0, z0), (x1, yt, zt), (x1, y1, z1)], "track_side",
+              hint=(sign, 0, 0))
+        B.add([(x0, y0, z0), (x1, y0, z0), (x1, yt, zt), (x0, yt, zt)], "yellow")
+        B.add([(x0, y1, z1), (x0, yt, zt), (x1, yt, zt), (x1, y1, z1)], "yellow")
+
+
+def _belt_outward(s):
+    """OUTER/INNER pair at arc s plus unit outward (y, z) and unit tangent (y, z)."""
+    (oy, oz), (iy, iz), (ty, tz) = path_pair_at_outer_s(s)
+    oy_i, oz_i = oy - iy, oz - iz
+    ol = math.hypot(oy_i, oz_i) or 1.0
+    return (oy, oz), (iy, iz), (oy_i / ol, oz_i / ol), (ty, tz)
+
+
+def _plate_outer_yz(s, step):
+    """Shingled plate outer (y, z) at arc s. step in [-SHOE_STEP, +SHOE_STEP]."""
+    (oy, oz), _inner, out, _tan = _belt_outward(s)
+    inset = GROUSER_H - step
+    return (oy - out[0] * inset, oz - out[1] * inset), out
+
+
+def _shoe_belt_uv(s0, s):
+    """Map absolute arc s into the shoe's bounded track_belt UV u."""
+    return s0 * BELT_U + ((s - s0) / PITCH) * (PITCH * BELT_U)
+
+
 def build_belt_faces(B, sign):
-    """Belt shoe geometry for one side. Faces are tagged with shoe index in B.shoe_faces."""
-    B.shoe_faces = []  # parallel to B.faces: shoe index or None
+    """Oval belt: overlapping shingled shoes + grouser + I° lead/trail chamfer."""
+    B.shoe_faces = []
     cx = sign * GAUGE / 2
     xo = cx + sign * SHOE / 2
     xi = cx - sign * SHOE / 2
     xr_o = xo - sign * RECESS
     xr_i = xi + sign * RECESS
-    segs_per_shoe = 2
     for shoe in range(SHOE_COUNT):
         s0 = shoe * PITCH
-        for seg in range(segs_per_shoe):
-            sa = s0 + seg * PITCH / segs_per_shoe
-            sb = s0 + (seg + 1) * PITCH / segs_per_shoe
-            (py, pz), _ = path_sample(OUTER, sa)
-            (qy, qz), _ = path_sample(OUTER, sb)
-            (piy, piz), _ = path_sample(INNER, sa)
-            (qiy, qiz), _ = path_sample(INNER, sb)
-            d = sb - sa
-            out = (qz - pz, -(qy - py))
-            ol = math.hypot(out[0], out[1]) or 1.0
-            out = (out[0] / ol, out[1] / ol)
-            before = len(B.faces)
-            B.add([(xi, py, pz), (xo, py, pz), (xo, qy, qz), (xi, qy, qz)],
-                  "track_belt", (0, out[0], out[1]),
-                  uv=[(sa * BELT_U, 0), (sa * BELT_U, SHOE),
-                      (sb * BELT_U, SHOE), (sb * BELT_U, 0)])
-            for x, xr, side in ((xo, xr_o, sign), (xi, xr_i, -sign)):
-                B.add([(x, py, pz), (x, qy, qz), (x, qiy, qiz), (x, piy, piz)],
-                      "track_side", (side, 0, 0))
-                B.add([(x, piy, piz), (x, qiy, qiz), (xr, qiy, qiz), (xr, piy, piz)],
-                      "dark", (0, -out[0], -out[1]))
-            for _ in range(len(B.faces) - before):
-                B.shoe_faces.append(shoe)
-    # Inner closed face stays put: weight to Vehicle_bone (shoe_faces None), not a crawl shoe.
+        sa = s0 - 0.5 * SHOE_OVERLAP
+        sb = s0 + PITCH + 0.5 * SHOE_OVERLAP
+        # Plate outer ends inset by EDGE_RUN (I° chamfer on lead/trail)
+        sao = sa + EDGE_RUN
+        sbo = sb - EDGE_RUN
+        (py, pz), out_a = _plate_outer_yz(sao, -SHOE_STEP)
+        (qy, qz), out_b = _plate_outer_yz(sbo, SHOE_STEP)
+        _outer_a, (piy, piz), _out_a, tan_a = _belt_outward(sa)
+        _outer_b, (qiy, qiz), _out_b, tan_b = _belt_outward(sb)
+        out_mid = (0.5 * (out_a[0] + out_b[0]), 0.5 * (out_a[1] + out_b[1]))
+        ol = math.hypot(out_mid[0], out_mid[1]) or 1.0
+        out_mid = (out_mid[0] / ol, out_mid[1] / ol)
+        u0 = _shoe_belt_uv(s0, s0)
+        u1 = _shoe_belt_uv(s0, s0 + PITCH)
+        before = len(B.faces)
+        B.add([(xi, py, pz), (xo, py, pz), (xo, qy, qz), (xi, qy, qz)],
+              "track_belt", (0, out_mid[0], out_mid[1]),
+              uv=[(u0, 0), (u0, SHOE), (u1, SHOE), (u1, 0)])
+        B.add([(xo, piy, piz), (xi, piy, piz), (xi, qiy, qiz), (xo, qiy, qiz)],
+              "dark", (0, -out_mid[0], -out_mid[1]))
+        B.add([(xi, piy, piz), (xo, piy, piz), (xo, py, pz), (xi, py, pz)],
+              "steel", (0, -tan_a[0], -tan_a[1]))
+        B.add([(xo, qiy, qiz), (xi, qiy, qiz), (xi, qy, qz), (xo, qy, qz)],
+              "steel", (0, tan_b[0], tan_b[1]))
+        for x, xr, side in ((xo, xr_o, sign), (xi, xr_i, -sign)):
+            B.add([(x, py, pz), (x, qy, qz), (x, qiy, qiz), (x, piy, piz)],
+                  "steel", (side, 0, 0))
+            B.add([(x, piy, piz), (x, qiy, qiz), (xr, qiy, qiz), (xr, piy, piz)],
+                  "dark", (0, -out_mid[0], -out_mid[1]))
+        gc = s0 + 0.5 * PITCH
+        ga = gc - 0.5 * GROUSER_W
+        gb = gc + 0.5 * GROUSER_W
+        step_a = -SHOE_STEP + (ga - sao) / (sbo - sao) * (2 * SHOE_STEP)
+        step_b = -SHOE_STEP + (gb - sao) / (sbo - sao) * (2 * SHOE_STEP)
+        (gay, gaz), _ = _plate_outer_yz(ga, step_a)
+        (gby, gbz), _ = _plate_outer_yz(gb, step_b)
+        (go_ay, go_az), _i0, _og0, tan_g0 = _belt_outward(ga)
+        (go_by, go_bz), _i1, _og1, tan_g1 = _belt_outward(gb)
+        uga = _shoe_belt_uv(s0, ga)
+        ugb = _shoe_belt_uv(s0, gb)
+        B.add([(xi, go_ay, go_az), (xo, go_ay, go_az), (xo, go_by, go_bz), (xi, go_by, go_bz)],
+              "track_belt", (0, out_mid[0], out_mid[1]),
+              uv=[(uga, 0), (uga, SHOE), (ugb, SHOE), (ugb, 0)])
+        B.add([(xi, gay, gaz), (xo, gay, gaz), (xo, go_ay, go_az), (xi, go_ay, go_az)],
+              "steel", (0, -tan_g0[0], -tan_g0[1]))
+        B.add([(xo, gby, gbz), (xi, gby, gbz), (xi, go_by, go_bz), (xo, go_by, go_bz)],
+              "steel", (0, tan_g1[0], tan_g1[1]))
+        for x, side in ((xo, sign), (xi, -sign)):
+            B.add([(x, gay, gaz), (x, gby, gbz), (x, go_by, go_bz), (x, go_ay, go_az)],
+                  "steel", (side, 0, 0))
+        for _ in range(len(B.faces) - before):
+            B.shoe_faces.append(shoe)
     before = len(B.faces)
     for xr, side in ((xr_o, sign), (xr_i, -sign)):
-        B.add([(xr, p[0], p[1]) for p in INNER], "track_side", (side, 0, 0))
+        B.add([(xr, p[0], p[1]) for p in INNER], "dark", (side, 0, 0))
     for _ in range(len(B.faces) - before):
         B.shoe_faces.append(None)
+
+
+def _inset_convex_poly(pts, widths):
+    """Exact inward mitered polygon for a CCW convex 2D polygon and per-edge widths."""
+    n = len(pts)
+    lines = []
+    for i in range(n):
+        a, b = pts[i], pts[(i + 1) % n]
+        du, dz = b[0] - a[0], b[1] - a[1]
+        length = math.hypot(du, dz)
+        assert length > 1e-9, "degenerate screen edge"
+        nx, nz = -dz / length, du / length
+        c = nx * a[0] + nz * a[1] + widths[i]
+        lines.append((nx, nz, c))
+    inner = []
+    for i in range(n):
+        nx0, nz0, c0 = lines[i - 1]
+        nx1, nz1, c1 = lines[i]
+        det = nx0 * nz1 - nz0 * nx1
+        assert abs(det) > 1e-9, "parallel adjacent screen edges"
+        inner.append(((c0 * nz1 - nz0 * c1) / det, (nx0 * c1 - c0 * nx1) / det))
+    for i in range(n):
+        oa, ob = pts[i], pts[(i + 1) % n]
+        ia, ib = inner[i], inner[(i + 1) % n]
+        assert (ob[0] - oa[0]) * (ib[0] - ia[0]) + (ob[1] - oa[1]) * (ib[1] - ia[1]) > 1e-6, (
+            "screen frame width inverts inner edge %d" % i
+        )
+    return inner
+
+
+def _clip_seg_convex(ua, za, ub, zb, poly, embed=0.008):
+    """Cyrus-Beck clip of segment (ua,za)->(ub,zb) against CCW convex polygon."""
+    t0, t1 = 0.0, 1.0
+    du, dz = ub - ua, zb - za
+    n = len(poly)
+    for i in range(n):
+        a, b = poly[i], poly[(i + 1) % n]
+        eu, ez = b[0] - a[0], b[1] - a[1]
+        length = math.hypot(eu, ez)
+        nx, nz = -ez / length, eu / length
+        num = nx * (ua - a[0]) + nz * (za - a[1]) + embed
+        den = nx * du + nz * dz
+        if abs(den) < 1e-12:
+            if num < 0.0:
+                return None
+        else:
+            t = -num / den
+            if den > 0.0:
+                t0 = max(t0, t)
+            else:
+                t1 = min(t1, t)
+            if t0 > t1:
+                return None
+    ca, cb = (ua + du * t0, za + dz * t0), (ua + du * t1, za + dz * t1)
+    if math.hypot(cb[0] - ca[0], cb[1] - ca[1]) < 1e-4:
+        return None
+    return (ca[0], ca[1], cb[0], cb[1])
+
+
+def _flat_strand_y(B, x0, z0, x1, z1, y, width, thick, tex):
+    """Flat ribbon in the XZ plane (panel faces ±Y)."""
+    dx, dz = x1 - x0, z1 - z0
+    length = math.hypot(dx, dz)
+    if length < 1e-9:
+        return
+    px, pz = -dz / length * (width / 2), dx / length * (width / 2)
+    y0, y1 = y - thick / 2, y + thick / 2
+    B.add([(x0 + px, y1, z0 + pz), (x1 + px, y1, z1 + pz),
+           (x1 - px, y1, z1 - pz), (x0 - px, y1, z0 - pz)], tex, (0, 1, 0))
+    B.add([(x0 + px, y0, z0 + pz), (x0 - px, y0, z0 - pz),
+           (x1 - px, y0, z1 - pz), (x1 + px, y0, z1 + pz)], tex, (0, -1, 0))
+
+
+def _flat_strand_x(B, y0, z0, y1, z1, x, width, thick, tex):
+    """Flat ribbon in the YZ plane (panel faces ±X)."""
+    dy, dz = y1 - y0, z1 - z0
+    length = math.hypot(dy, dz)
+    if length < 1e-9:
+        return
+    py, pz = -dz / length * (width / 2), dy / length * (width / 2)
+    x0, x1 = x - thick / 2, x + thick / 2
+    B.add([(x1, y0 + py, z0 + pz), (x1, y1 + py, z1 + pz),
+           (x1, y1 - py, z1 - pz), (x1, y0 - py, z0 - pz)], tex, (1, 0, 0))
+    B.add([(x0, y0 + py, z0 + pz), (x0, y0 - py, z0 - pz),
+           (x0, y1 - py, z1 - pz), (x0, y1 + py, z1 + pz)], tex, (-1, 0, 0))
+
+
+def _flat_strand_z(B, x0, y0, x1, y1, z, width, thick, tex):
+    """Flat ribbon in the XY plane (panel faces ±Z) — roof / sweep mesh."""
+    dx, dy = x1 - x0, y1 - y0
+    length = math.hypot(dx, dy)
+    if length < 1e-9:
+        return
+    px, py = -dy / length * (width / 2), dx / length * (width / 2)
+    z0, z1 = z - thick / 2, z + thick / 2
+    B.add([(x0 + px, y0 + py, z1), (x1 + px, y1 + py, z1),
+           (x1 - px, y1 - py, z1), (x0 - px, y0 - py, z1)], tex, (0, 0, 1))
+    B.add([(x0 + px, y0 + py, z0), (x0 - px, y0 - py, z0),
+           (x1 - px, y1 - py, z0), (x1 + px, y1 + py, z0)], tex, (0, 0, -1))
+
+
+def screen_polygon_panel(B, plane, outer_pts, depth, frame_w, frame_depth=0.06,
+                         mesh_depth=None, pattern="diamond", pitch=SCREEN_PITCH,
+                         mesh_tex="dark", frame_tex="yellow", inner_tex="yellow_dark",
+                         bar=CAB_SCREEN_BAR, thick=CAB_SCREEN_THICK):
+    """Mitered convex-polygon forestry screen with recessed clipped lattice.
+
+    plane: 'y' (panel in XZ, u=X) or 'x' (panel in YZ, u=Y).
+    outer_pts: CCW 2D convex polygon [(u, z), ...].
+    frame_w: float or per-edge list matching outer_pts.
+    """
+    n = len(outer_pts)
+    area = sum(outer_pts[i][0] * outer_pts[(i + 1) % n][1]
+               - outer_pts[(i + 1) % n][0] * outer_pts[i][1] for i in range(n))
+    assert area > 0.0, "outer_pts must be CCW in (u, z)"
+    widths = [frame_w] * n if isinstance(frame_w, (int, float)) else list(frame_w)
+    assert len(widths) == n
+    inner_pts = _inset_convex_poly(outer_pts, widths)
+
+    d0, d1 = depth - frame_depth / 2, depth + frame_depth / 2
+    m_depth = depth if mesh_depth is None else mesh_depth
+
+    def pt3(p, d):
+        return (p[0], d, p[1]) if plane == "y" else (d, p[0], p[1])
+
+    def vec3(nu, nz, nd):
+        return (nu, nd, nz) if plane == "y" else (nd, nu, nz)
+
+    for i in range(n):
+        pa, pb = outer_pts[i], outer_pts[(i + 1) % n]
+        qa, qb = inner_pts[i], inner_pts[(i + 1) % n]
+        du, dz = pb[0] - pa[0], pb[1] - pa[1]
+        length = math.hypot(du, dz)
+        n_in = (-dz / length, du / length)
+        n_out = (dz / length, -du / length)
+        # Front/back yellow frame faces.
+        B.add([pt3(pa, d1), pt3(pb, d1), pt3(qb, d1), pt3(qa, d1)], frame_tex, vec3(0, 0, 1))
+        B.add([pt3(pa, d0), pt3(qa, d0), pt3(qb, d0), pt3(pb, d0)], frame_tex, vec3(0, 0, -1))
+        # Outer rim (underside uses darker yellow for grounded bezel read).
+        rim_tex = inner_tex if n_out[1] < -0.5 else frame_tex
+        B.add([pt3(pa, d0), pt3(pb, d0), pt3(pb, d1), pt3(pa, d1)], rim_tex, vec3(n_out[0], n_out[1], 0))
+        # Inner bore (darker yellow creates crisp 3D recess around the lattice).
+        B.add([pt3(qa, d0), pt3(qa, d1), pt3(qb, d1), pt3(qb, d0)], inner_tex, vec3(n_in[0], n_in[1], 0))
+
+    def strand(ua, za, ub, zb):
+        clipped = _clip_seg_convex(ua, za, ub, zb, inner_pts)
+        if clipped is None:
+            return
+        x0, z0, x1, z1 = clipped
+        if plane == "y":
+            _flat_strand_y(B, x0, z0, x1, z1, m_depth, bar, thick, mesh_tex)
+        else:
+            _flat_strand_x(B, x0, z0, x1, z1, m_depth, bar, thick, mesh_tex)
+
+    us = [p[0] for p in inner_pts]
+    zs = [p[1] for p in inner_pts]
+    iu0, iu1 = min(us), max(us)
+    iz0, iz1 = min(zs), max(zs)
+    span_u, span_z = iu1 - iu0, iz1 - iz0
+    if span_u < 0.02 or span_z < 0.02:
+        return
+
+    if pattern == "grid":
+        # Symmetric axis-aligned welded square wire.
+        u_mid = (iu0 + iu1) / 2
+        n_half = int(span_u / (2 * pitch)) + 1
+        for k in range(-n_half, n_half + 1):
+            u = u_mid + k * pitch
+            if iu0 + 0.015 < u < iu1 - 0.015:
+                strand(u, iz0 - 0.05, u, iz1 + 0.05)
+        z = iz0 + pitch * 0.5
+        while z < iz1 - 0.015:
+            strand(iu0 - 0.05, z, iu1 + 0.05, z)
+            z += pitch
+        return
+
+    # Continuous diagonal expanded-metal diamond strands clipped to the inner polygon.
+    hx = pitch * 0.5
+    hz = pitch * 0.32
+    slope = hz / hx
+    pad = max(span_u, span_z) + 0.1
+    c_min = iz0 - slope * span_u - hz
+    c_max = iz1 + hz
+    k0 = int(math.floor(c_min / hz))
+    k1 = int(math.ceil(c_max / hz))
+    for k in range(k0, k1 + 1):
+        c = k * hz
+        strand(iu0 - pad, c - slope * pad, iu1 + pad, c + slope * (span_u + pad))
+    c2_min = iz0 - hz
+    c2_max = iz1 + slope * span_u + hz
+    k0 = int(math.floor(c2_min / hz))
+    k1 = int(math.ceil(c2_max / hz))
+    for k in range(k0, k1 + 1):
+        c = k * hz
+        strand(iu0 - pad, c + slope * pad, iu1 + pad, c - slope * (span_u + pad))
+
+
+def screen_panel_horizontal(B, x0, x1, y0, y1, z, pitch=SCREEN_PITCH,
+                            mesh_tex="yellow", frame_tex="yellow"):
+    """Horizontal yellow diamond mesh (roof / sweep deck), frame in XY at height z."""
+    if x0 > x1:
+        x0, x1 = x1, x0
+    if y0 > y1:
+        y0, y1 = y1, y0
+    f = SCREEN_FRAME
+    half = f / 2
+    z0, z1 = z - half, z + half
+    B.box(x0, x1, y0, y0 + f, z0, z1, frame_tex)
+    B.box(x0, x1, y1 - f, y1, z0, z1, frame_tex)
+    B.box(x0, x0 + f, y0, y1, z0, z1, frame_tex)
+    B.box(x1 - f, x1, y0, y1, z0, z1, frame_tex)
+    ix0, ix1 = x0 + f, x1 - f
+    iy0, iy1 = y0 + f, y1 - f
+    if ix1 - ix0 < pitch or iy1 - iy0 < pitch * 0.4:
+        return
+    hx = pitch * 0.5
+    hy = pitch * 0.32
+    cols = max(1, int(round((ix1 - ix0) / hx)))
+    rows = max(1, int(round((iy1 - iy0) / hy)))
+    hx = (ix1 - ix0) / cols
+    hy = (iy1 - iy0) / rows
+    w, t = SCREEN_BAR, SCREEN_THICK
+    for i in range(cols):
+        for j in range(rows):
+            xa, ya = ix0 + i * hx, iy0 + j * hy
+            xb, yb = ix0 + (i + 1) * hx, iy0 + (j + 1) * hy
+            _flat_strand_z(B, xa, ya, xb, yb, z, w, t, mesh_tex)
+            _flat_strand_z(B, xa, yb, xb, ya, z, w, t, mesh_tex)
+
+
+def _sweep_path(sign, n_roof=6, n_drop=7):
+    """Yellow sweep: full roof rail from rear cab post forward, then curve down to radiator.
+
+    Mesh sits on the flat roof segment; only the front arc drops to the hood.
+    """
+    path = []
+    # Flat roof run: rear post → front of roof mesh (z stays at ROPS_TOP).
+    y_rear, y_front = -1.48, 1.00
+    x_rear, x_front = sign * 0.90, sign * 0.90
+    for k in range(n_roof):
+        t = k / (n_roof - 1)
+        path.append((
+            x_rear + (x_front - x_rear) * t,
+            y_rear + (y_front - y_rear) * t,
+            ROPS_TOP,
+        ))
+    # Downward curve over the hood into the radiator guard.
+    for k in range(1, n_drop):
+        t = math.radians(90) * k / (n_drop - 1)
+        path.append((
+            sign * (0.90 - 0.48 * k / (n_drop - 1)),
+            y_front + 0.55 * math.sin(t),
+            ROPS_TOP - 1.25 * (1.0 - math.cos(t)),
+        ))
+    return path
 
 
 def build_body(B):
@@ -411,15 +774,22 @@ def build_body(B):
     for (a, b), tex, hint in zip(zip(prof, prof[1:]), names, hints):
         B.add([(a[0], 0.20, a[1]), (a[0], 1.50, a[1]), (b[0], 1.50, b[1]), (b[0], 0.20, b[1])], tex, hint)
 
-    # Radiator guard, cowl with the dash, exhaust stack and air pre-cleaner.
+    # Radiator guard, cowl with the dash, exhaust stack and low air pre-cleaner.
     B.box(-0.46, 0.46, 1.50, NOSE_FRONT, 0.70, 1.70, "yellow", faces={"y+": "grill"})
     B.box(-0.50, 0.50, 0.02, 0.20, 1.00, 1.80, "yellow", faces={"y-": "dash"}, skip="z-")
     B.cyl((-0.15, 0.80, 1.60), (-0.15, 0.80, EXHAUST_TOP), 0.05, 6, "black", cap1="black")
-    B.cyl((0.17, 0.55, 1.60), (0.17, 0.55, 1.90), 0.09, 8, "black", cap1="black")
+    pc_x, pc_y = 0.02, 0.52
+    B.cyl((pc_x, pc_y, 1.60), (pc_x, pc_y, 1.67), 0.050, 8, "black")
+    B.cyl((pc_x, pc_y, 1.67), (pc_x, pc_y, 1.76), 0.095, 10, "steel", cap0="dark", cap1="steel")
+    B.cyl((pc_x, pc_y, 1.76), (pc_x, pc_y, 1.795), 0.115, 10, "black", cap0="black", cap1="black")
 
     # Side consoles over the tracks, fuel tank, seat, winch.
+    # Driver-side door cut (−X): opening above the black trim (chart v 0.075 → z 1.435).
     B.box(0.50, 1.05, -1.55, 0.02, 1.36, 1.72, "yellow", faces={"x+": "console_l", "z-": "yellow_dark"})
-    B.box(-1.05, -0.50, -1.55, 0.02, 1.36, 1.72, "yellow", faces={"x-": "console_r", "z-": "yellow_dark"})
+    B.box(-1.05, -0.50, -1.55, -0.58, 1.36, 1.72, "yellow", faces={"x-": "console_r", "z-": "yellow_dark"})
+    B.box(-1.05, -0.50, -0.12, 0.02, 1.36, 1.72, "yellow", faces={"x-": "console_r", "z-": "yellow_dark"})
+    B.box(-1.05, -0.50, -0.58, -0.12, 1.36, 1.435, "yellow",
+          faces={"x-": "console_r", "z-": "yellow_dark"}, skip="y- y+")
     tank = [(-1.80, 0.95), (-1.25, 0.95), (-1.25, 1.72), (-1.80, 1.55)]   # y, z
     B.add([(-0.50, tank[0][0], tank[0][1]), (0.50, tank[0][0], tank[0][1]),
            (0.50, tank[3][0], tank[3][1]), (-0.50, tank[3][0], tank[3][1])], "rear", (0, -1, 0))
@@ -431,37 +801,116 @@ def build_body(B):
         B.add([(x, y, z) for y, z in tank], "yellow", (x, 0, 0))
     B.box(-0.27, 0.27, -1.10, -0.55, 1.00, 1.42, "black", skip="z-")
     B.box(-0.27, 0.27, -1.22, -1.10, 1.00, 2.00, "black", skip="z-")
-    B.box(-0.36, 0.36, WINCH_REAR, -1.50, 0.50, 0.98, "dark", faces={"y-": "winch"}, skip="y+")
 
-    # Open ROPS: four posts, canopy, rear and side screens, work lamps.
+    # Cat 54 towing winch: open yellow case, visible drum, compact fairlead, drawbar.
+    # Case envelope ±0.36, y=-2.10..-1.50, z=0.50..0.98; rear throat open for the drum.
+    B.box(-0.36, -0.26, -2.10, -1.50, 0.50, 0.98, "yellow", faces={"y-": "winch"})
+    B.box(0.26, 0.36, -2.10, -1.50, 0.50, 0.98, "yellow", faces={"y-": "winch"})
+    B.box(-0.26, 0.26, -2.10, -1.50, 0.92, 0.98, "yellow")   # deck
+    B.box(-0.26, 0.26, -2.10, -1.50, 0.50, 0.58, "yellow")   # floor
+    B.box(-0.26, 0.26, -1.58, -1.50, 0.58, 0.92, "yellow")   # forward bulkhead
+    B.box(-0.26, 0.26, -2.10, -2.04, 0.84, 0.92, "yellow")   # upper rear lip
+    B.box(-0.26, 0.26, -2.10, -2.04, 0.58, 0.66, "yellow")   # lower rear lip
+    # Cable drum (axis along X): spooled wire-rope pack + dark flanges.
+    drum_y, drum_z = -1.96, 0.74
+    drum_r, drum_n, drum_w = 0.15, 12, 0.44
+    drum_h = math.pi * drum_r
+    c0 = Vector((-0.22, drum_y, drum_z))
+    c1 = Vector((0.22, drum_y, drum_z))
+    ax = (c1 - c0).normalized()
+    ref = Vector((0, 0, 1)) if abs(ax.z) < 0.9 else Vector((0, 1, 0))
+    uu = ax.cross(ref).normalized()
+    vv = ax.cross(uu)
+    rot = math.pi / drum_n
+
+    def _drum_ring(c):
+        return [c + (uu * math.cos(rot + 2 * math.pi * k / drum_n)
+                     + vv * math.sin(rot + 2 * math.pi * k / drum_n)) * drum_r
+                for k in range(drum_n)]
+
+    r0, r1 = _drum_ring(c0), _drum_ring(c1)
+    mid_axis = (c0 + c1) / 2
+    for k in range(drum_n):
+        pts = [r0[k], r0[(k + 1) % drum_n], r1[(k + 1) % drum_n], r1[k]]
+        d = sum(pts, Vector()) / 4 - mid_axis
+        v0 = drum_h * k / drum_n
+        v1 = drum_h * (k + 1) / drum_n
+        B.add(pts, "winch_drum", tuple(d - ax * d.dot(ax)),
+              uv=[(0.0, v0), (0.0, v1), (drum_w, v1), (drum_w, v0)])
+    B.add(r1, "steel", tuple(ax))
+    B.add(r0, "steel", tuple(-ax))
+    B.cyl((-0.26, drum_y, drum_z), (-0.22, drum_y, drum_z), 0.17, 10, "dark",
+          cap0="dark", cap1="dark")
+    B.cyl((0.22, drum_y, drum_z), (0.26, drum_y, drum_z), 0.17, 10, "dark",
+          cap0="dark", cap1="dark")
+    # Compact fairlead over the drum throat (Allied Fig 5 / D4H TSK short arch).
+    # Posts ±0.20; header/cheeks ±0.25; throat center ~(0, -2.16, 1.48).
+    post_hw = 0.050  # ~0.10 m box section
+    frame_y0, frame_y1 = -2.16, -2.06
     for s in (1, -1):
-        B.box(s * 0.80, s * 0.94, -1.50, -1.32, 1.72, 2.87, "yellow", skip="z+ z-")
-        B.box(s * 0.82, s * 0.92, -0.10, 0.02, 1.72, 2.87, "yellow", skip="z+ z-")
-        B.box(s * 0.86, s * 0.88, -1.32, -0.75, 2.15, 2.87, "black",
-              faces={"x+": "screen_side", "x-": "screen_side"}, skip="z+ y-")
+        px = s * 0.20
+        B.box(px - post_hw, px + post_hw, -2.00, -1.88, 0.98, 1.28, "yellow")
+        B.box(px - post_hw, px + post_hw, -2.14, -2.00, 1.28, 1.60, "yellow")
+    B.box(-0.25, 0.25, frame_y0, frame_y1, 1.60, 1.70, "yellow")
+    B.box(-0.25, 0.25, frame_y0, frame_y1, 1.26, 1.36, "yellow")
+    for s in (1, -1):
+        px = s * 0.20
+        B.box(px - post_hw, px + post_hw, frame_y0, frame_y1, 1.36, 1.60, "yellow")
+    roll_r = 0.045
+    roll_y = -2.18
+    B.cyl((-0.14, roll_y, 1.55), (0.14, roll_y, 1.55), roll_r, 8, "fairlead_roll",
+          cap0="fairlead_roll", cap1="fairlead_roll")
+    B.cyl((-0.14, roll_y, 1.41), (0.14, roll_y, 1.41), roll_r, 8, "fairlead_roll",
+          cap0="fairlead_roll", cap1="fairlead_roll")
+    for s in (1, -1):
+        B.cyl((s * 0.16, roll_y, 1.42), (s * 0.16, roll_y, 1.54), roll_r, 8, "fairlead_roll",
+              cap0="fairlead_roll", cap1="fairlead_roll")
+    # Integral Cat 54 drawbar / clevis; vertical hitch pin (Allied Fig 5).
+    B.box(-0.14, 0.14, WINCH_REAR, -2.08, 0.44, 0.56, "steel")
+    B.cyl((0.0, -2.16, 0.44), (0.0, -2.16, 0.56), 0.035, 8, "black",
+          cap0="black", cap1="black")
+
+    # Forestry OROPS (D4H LGP photo): fat yellow posts, framed screens, yellow sweeps + roof mesh.
+    side_pts = [(-1.26, 1.72), (-0.74, 1.72), (-0.62, 1.84), (-0.62, 2.75), (-1.26, 2.75)]
+    corner_pts = [(-1.60, 1.72), (-1.40, 1.72), (-1.40, 2.67), (-1.51, 2.67), (-1.60, 2.32)]
+    for s in (1, -1):
+        # ~0.11 m square posts (tube silhouette at iso); rear posts sit ahead of the stepped-back screen.
+        B.box(s * 0.815, s * 0.925, -1.40, -1.26, 1.72, 2.87, "yellow", skip="z+ z-")
+        B.box(s * 0.825, s * 0.915, -0.08, 0.04, 1.72, 2.87, "yellow", skip="z+ z-")
         B.box(s * 0.55, s * 0.75, 0.20, 0.32, 2.73, 2.87, "black",
               faces={"y+": "lamp_fl" if s > 0 else "lamp_fr"}, skip="z+")
         B.box(s * 0.55, s * 0.75, -1.62, -1.50, 2.73, 2.87, "black",
               faces={"y-": "lamp_rl" if s > 0 else "lamp_rr"}, skip="z+")
+        B.box(s * 0.84, s * 0.90, -1.26, -0.08, SCREEN_Z1 - SCREEN_FRAME, SCREEN_Z1, "yellow")
+        # Side diamond screen (rear half, chamfered front-bottom corner, air gap under roof beam); doorway stays open.
+        screen_polygon_panel(B, "x", side_pts, s * 0.87, frame_w=0.065, frame_depth=0.06,
+                             mesh_depth=s * 0.855, pattern="diamond", pitch=0.15)
+        B.box(s * 0.845, s * 0.895, -0.68, -0.62, 2.75, SCREEN_Z1 - SCREEN_FRAME, "yellow")
+        # Rear-corner quarter: trapezoid diamond panel behind the rear post bridging to the rear screen.
+        screen_polygon_panel(B, "x", corner_pts, s * 0.87, frame_w=0.04, frame_depth=0.06,
+                             mesh_depth=s * 0.855, pattern="diamond", pitch=0.12)
+        # Compact bottom mounting bracket under the stepped-back rear screen valance.
+        B.box(s * 0.45, s * 0.51, -1.62, -1.56, 1.62, 1.74, "yellow_dark")
+    # Thin FOPS canopy over the seat.
     B.box(-1.00, 1.00, -1.62, 0.32, 2.87, ROPS_TOP, "yellow", faces={"z+": "canopy_top", "z-": "yellow_dark"})
-    B.box(-0.80, 0.80, -1.47, -1.44, 1.95, 2.87, "black", faces={"y+": "screen", "y-": "screen"}, skip="z+ x+ x-")
+    B.box(-0.82, 0.82, -0.04, 0.04, SCREEN_Z1 - SCREEN_FRAME, SCREEN_Z1, "yellow")
+    # Rear square-grid screen (stepped aft, 45° clipped top corners, air gap under canopy & lamps).
+    rear_pts = [(-0.87, 1.74), (0.87, 1.74), (0.87, 2.32), (0.52, 2.67), (-0.52, 2.67), (-0.87, 2.32)]
+    screen_polygon_panel(B, "y", rear_pts, -1.60, frame_w=[0.11, 0.08, 0.08, 0.08, 0.08, 0.08],
+                         frame_depth=0.06, mesh_depth=-1.585, pattern="grid", pitch=0.12)
 
-    # Sweeps: tubes arching from the canopy front corners down to the radiator guard.
+    # Yellow sweeps run the full cab roof (rear post → front), then curve down to the radiator.
+    # Flat yellow diamond mesh sits on top of the roof rails (photo).
     for s in (1, -1):
-        path = []
-        for k in range(7):
-            t = math.radians(90) * k / 6
-            path.append((s * (0.90 - 0.48 * k / 6), 0.32 + 1.24 * math.sin(t), 1.72 + 1.20 * math.cos(t)))
-        B.tube(path, 0.07, "black")
+        B.tube(_sweep_path(s), 0.08, "yellow")
+    screen_panel_horizontal(B, -0.90, 0.90, -1.50, 1.00, ROPS_TOP + 0.04, mesh_tex="yellow")
 
 
 def build_blade(B):
     hw = BLADE_W / 2
-    # Inside-arm C-frame, blade mount, lift and angle cylinders.
+    # Yellow C-frame arms, crossmember, and mount (photo: no black hydraulic rams).
     for s in (1, -1):
         B.box(s * 0.42, s * 0.56, 0.70, 2.00, 0.42, 0.60, "yellow", skip="y-")
-        B.tube([(s * 0.50, 1.25, 1.50), (s * 0.50, 1.95, 0.62)], 0.09, "black")
-        B.tube([(s * 0.50, 1.80, 0.66), (s * 1.15, 2.22, 0.55)], 0.08, "black")
     B.box(-0.56, 0.56, 1.90, 2.06, 0.38, 0.70, "yellow")
     B.box(-0.18, 0.18, 2.06, 2.24, 0.30, 0.90, "yellow", skip="y+")
 
@@ -731,9 +1180,9 @@ def shoe_axes(sign, tangent, outward):
 
 
 def shoe_path_matrix(sign, shoe_t):
-    """Armature-space shoe matrix on the oval (+Y along tangent). Includes plant bake.
+    """Armature-space shoe matrix on the oval (+Y along path tangent). Includes plant bake.
 
-    Same-fraction OUTER/INNER pair; +Z = OUTER−INNER outward.
+    Same-fraction OUTER/INNER pair; +Z = OUTER−INNER outward at that arc.
     """
     s = (shoe_t % SHOE_COUNT) * PITCH + 0.5 * PITCH
     cx = sign * GAUGE / 2
@@ -756,40 +1205,69 @@ def shoe_path_matrix(sign, shoe_t):
 
 
 def build_belt_faces_straight(B, sign):
-    """Straight shoe strip for Papa-like rest bind (anim bends onto the oval)."""
+    """Straight overlapping shingled shoes + I° chamfer for Papa-like rest bind."""
     B.shoe_faces = []
     cx = sign * GAUGE / 2
     xo = cx + sign * SHOE / 2
     xi = cx - sign * SHOE / 2
     xr_o = xo - sign * RECESS
     xr_i = xi + sign * RECESS
-    z_o = IDLER_R + BELT_T
     z_i = IDLER_R
+    z_plate = z_i + PLATE_T
+    z_o = z_i + BELT_T
     y0 = -0.5 * PERIM
-    segs_per_shoe = 2
+
+    def z_plate_at(s, sao, sbo):
+        t = 0.0 if sbo <= sao else (s - sao) / (sbo - sao)
+        return (z_plate - SHOE_STEP) + t * (2 * SHOE_STEP)
+
     for shoe in range(SHOE_COUNT):
         s0 = shoe * PITCH
-        for seg in range(segs_per_shoe):
-            sa = s0 + seg * PITCH / segs_per_shoe
-            sb = s0 + (seg + 1) * PITCH / segs_per_shoe
-            ya, yb = y0 + sa, y0 + sb
-            before = len(B.faces)
-            B.add([(xi, ya, z_o), (xo, ya, z_o), (xo, yb, z_o), (xi, yb, z_o)],
-                  "track_belt", (0, 0, 1),
-                  uv=[(sa * BELT_U, 0), (sa * BELT_U, SHOE),
-                      (sb * BELT_U, SHOE), (sb * BELT_U, 0)])
-            for x, xr, side in ((xo, xr_o, sign), (xi, xr_i, -sign)):
-                B.add([(x, ya, z_o), (x, yb, z_o), (x, yb, z_i), (x, ya, z_i)],
-                      "track_side", (side, 0, 0))
-                B.add([(x, ya, z_i), (x, yb, z_i), (xr, yb, z_i), (xr, ya, z_i)],
-                      "dark", (0, 0, -1))
-            # Full inner plate (toward the wheel on the oval) — closes the U hollow.
-            B.add([(xo, ya, z_i), (xi, ya, z_i), (xi, yb, z_i), (xo, yb, z_i)],
+        sa = s0 - 0.5 * SHOE_OVERLAP
+        sb = s0 + PITCH + 0.5 * SHOE_OVERLAP
+        sao = sa + EDGE_RUN
+        sbo = sb - EDGE_RUN
+        ya, yb = y0 + sa, y0 + sb
+        yao, ybo = y0 + sao, y0 + sbo
+        z_lead = z_plate - SHOE_STEP
+        z_trail = z_plate + SHOE_STEP
+        u0 = _shoe_belt_uv(s0, s0)
+        u1 = _shoe_belt_uv(s0, s0 + PITCH)
+        before = len(B.faces)
+        B.add([(xi, yao, z_lead), (xo, yao, z_lead), (xo, ybo, z_trail), (xi, ybo, z_trail)],
+              "track_belt", (0, 0, 1),
+              uv=[(u0, 0), (u0, SHOE), (u1, SHOE), (u1, 0)])
+        B.add([(xo, ya, z_i), (xi, ya, z_i), (xi, yb, z_i), (xo, yb, z_i)],
+              "dark", (0, 0, -1))
+        B.add([(xi, ya, z_i), (xo, ya, z_i), (xo, yao, z_lead), (xi, yao, z_lead)],
+              "steel", (0, -1, 0))
+        B.add([(xo, yb, z_i), (xi, yb, z_i), (xi, ybo, z_trail), (xo, ybo, z_trail)],
+              "steel", (0, 1, 0))
+        for x, xr, side in ((xo, xr_o, sign), (xi, xr_i, -sign)):
+            B.add([(x, yao, z_lead), (x, ybo, z_trail), (x, yb, z_i), (x, ya, z_i)],
+                  "steel", (side, 0, 0))
+            B.add([(x, ya, z_i), (x, yb, z_i), (xr, yb, z_i), (xr, ya, z_i)],
                   "dark", (0, 0, -1))
-            for _ in range(len(B.faces) - before):
-                B.shoe_faces.append(shoe)
-    # Inner closed faces on Vehicle_bone (INNER oval, dark). Closes see-through
-    # belt interior; dark avoids track_side yellow bars on the static panels.
+        gc = s0 + 0.5 * PITCH
+        ga = gc - 0.5 * GROUSER_W
+        gb = gc + 0.5 * GROUSER_W
+        yga, ygb = y0 + ga, y0 + gb
+        zga, zgb = z_plate_at(ga, sao, sbo), z_plate_at(gb, sao, sbo)
+        uga = _shoe_belt_uv(s0, ga)
+        ugb = _shoe_belt_uv(s0, gb)
+        B.add([(xi, yga, z_o), (xo, yga, z_o), (xo, ygb, z_o), (xi, ygb, z_o)],
+              "track_belt", (0, 0, 1),
+              uv=[(uga, 0), (uga, SHOE), (ugb, SHOE), (ugb, 0)])
+        B.add([(xi, yga, zga), (xo, yga, zga), (xo, yga, z_o), (xi, yga, z_o)],
+              "steel", (0, -1, 0))
+        B.add([(xo, ygb, zgb), (xi, ygb, zgb), (xi, ygb, z_o), (xo, ygb, z_o)],
+              "steel", (0, 1, 0))
+        for x, side in ((xo, sign), (xi, -sign)):
+            B.add([(x, yga, zga), (x, ygb, zgb), (x, ygb, z_o), (x, yga, z_o)],
+                  "steel", (side, 0, 0))
+        for _ in range(len(B.faces) - before):
+            B.shoe_faces.append(shoe)
+    # Inner closed faces on Vehicle_bone (INNER oval, dark).
     before = len(B.faces)
     for xr, side in ((xr_o, sign), (xr_i, -sign)):
         B.add([(xr, p[0], p[1]) for p in INNER], "dark", (side, 0, 0))
@@ -999,6 +1477,158 @@ def export_track(arm_obj, mesh_obj, filename):
     print("%s skinned -> %s (fwd=%s up=%s bake=%s; actions left: %s)" % (
         prev_name, filename, TRACK_STATIC_AXIS_FORWARD, TRACK_STATIC_AXIS_UP,
         TRACK_STATIC_PLANT_BAKE_DEG, [a.name for a in bpy.data.actions]))
+
+
+SPROCKET_REVS = PERIM / (2.0 * math.pi * SPROCKET[2])  # belt circuit → pitch-circle turns
+
+
+def make_sprocket_object(name, sign, charts, rects, density, image_path):
+    """Skinned peak sprocket: Track_Run spins SPROCKET_REVS turns per belt circuit."""
+    B = Builder()
+    B.charts = charts
+    build_sprocket_faces(B, sign)
+
+    verts, faces, uv0, uv1 = [], [], [], []
+    for pts, tex, uvs, n in B.faces:
+        base = len(verts)
+        verts.extend(tuple(track_data_vec(mesh_xyz(*p))) for p in pts)
+        faces.append(list(range(base, base + len(pts))))
+        r, c = rects[tex], charts[tex]
+        for u, v in uvs:
+            if c["kind"] == "swatch":
+                px = r["x"] + 3 + u * (r["w"] - 6)
+                py = r["y"] + 3 + (1 - v) * (r["h"] - 6)
+            else:
+                px = r["x"] + u * density
+                py = r["y"] + r["h"] - v * density
+            uv0.append((px / TEX, 1 - py / TEX))
+        uv1.extend(overlay_uv(p, n) for p in pts)
+
+    for old_name in (name, name + "_Armature", "VehicleSkeleton"):
+        old = bpy.data.objects.get(old_name)
+        if old:
+            was_arm = old.type == "ARMATURE"
+            data = old.data
+            bpy.data.objects.remove(old, do_unlink=True)
+            if hasattr(data, "users") and data.users == 0:
+                if was_arm:
+                    bpy.data.armatures.remove(data)
+                else:
+                    bpy.data.meshes.remove(data)
+
+    me = bpy.data.meshes.new(name)
+    me.from_pydata(verts, [], faces)
+    for layer_name, data in (("UVMap", uv0), ("UVMap.001", uv1)):
+        layer = me.uv_layers.new(name=layer_name)
+        for i, uv in enumerate(data):
+            layer.data[i].uv = uv
+    me.uv_layers.active = me.uv_layers["UVMap"]
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    bmesh.ops.triangulate(bm, faces=bm.faces[:])
+    bm.to_mesh(me)
+    bm.free()
+    me.validate()
+    me.update()
+
+    mat = bpy.data.materials.get(name + "_Mat") or bpy.data.materials.new(name + "_Mat")
+    mat.use_nodes = True
+    nodes = mat.node_tree.nodes
+    bsdf = next((nd for nd in nodes if nd.type == "BSDF_PRINCIPLED"), None)
+    if bsdf and os.path.exists(image_path):
+        tex_node = next((nd for nd in nodes if nd.type == "TEX_IMAGE"), None) or nodes.new("ShaderNodeTexImage")
+        img = bpy.data.images.load(image_path, check_existing=True)
+        img.reload()
+        tex_node.image = img
+        tex_node.interpolation = "Closest"
+        mat.node_tree.links.new(tex_node.outputs["Color"], bsdf.inputs["Base Color"])
+        bsdf.inputs["Roughness"].default_value = 0.9
+    if me.materials:
+        me.materials[0] = mat
+    else:
+        me.materials.append(mat)
+
+    mesh_obj = bpy.data.objects.new(name, me)
+    bpy.context.scene.collection.objects.link(mesh_obj)
+    apply_mesh_plant_bake(mesh_obj, TRACK_STATIC_PLANT_BAKE_DEG)
+
+    tip_len = 0.08 * K * TRACK_SKELETON_DATA_SCALE
+    # Bone length along axle (+X); after plant bake (0,180,180) X stays X.
+    axle_tip = plant_bake_vec(Vector((sign * tip_len, 0.0, 0.0)))
+    xr = sprocket_hub_x(sign) + sign * 0.025
+    center = plant_bake_vec(track_data_vec(mesh_xyz(xr, SPROCKET[0], SPROCKET[1])))
+
+    arm_data = bpy.data.armatures.new(name + "_Armature")
+    arm_obj = bpy.data.objects.new(name + "_Armature", arm_data)
+    arm_obj.scale = (1.0, 1.0, 1.0)
+    arm_obj.rotation_euler = (0.0, 0.0, 0.0)
+    bpy.context.scene.collection.objects.link(arm_obj)
+
+    bpy.context.view_layer.objects.active = arm_obj
+    bpy.ops.object.mode_set(mode="EDIT")
+    edit_bones = arm_data.edit_bones
+    for eb in list(edit_bones):
+        edit_bones.remove(eb)
+    root = edit_bones.new("Vehicle_bone")
+    root.head = (0.0, 0.0, 0.0)
+    root.tail = (0.0, tip_len, 0.0)
+    sp = edit_bones.new("Bone_Sprocket")
+    sp.head = center
+    sp.tail = center + axle_tip
+    sp.parent = root
+    bpy.ops.object.mode_set(mode="OBJECT")
+
+    mesh_obj.vertex_groups.new(name="Bone_Sprocket")
+    mesh_obj.vertex_groups.new(name="Vehicle_bone")
+    for vi in range(len(me.vertices)):
+        mesh_obj.vertex_groups["Bone_Sprocket"].add([vi], 1.0, "REPLACE")
+
+    mesh_obj.parent = arm_obj
+    mesh_obj.scale = (1.0, 1.0, 1.0)
+    mesh_obj.location = (0.0, 0.0, 0.0)
+    mesh_obj.rotation_euler = track_mesh_euler()
+    mod = mesh_obj.modifiers.new(name="Armature", type="ARMATURE")
+    mod.object = arm_obj
+    mod.use_vertex_groups = True
+    mod.use_deform_preserve_volume = False
+
+    action = bpy.data.actions.new(name + "_Track_Run")
+    if hasattr(action, "use_frame_range"):
+        action.use_frame_range = True
+    action.frame_start = 1
+    action.frame_end = TRACK_FRAMES + 1
+
+    bpy.context.scene.render.fps = TRACK_FPS
+    bpy.context.scene.frame_start = 1
+    bpy.context.scene.frame_end = TRACK_FRAMES + 1
+
+    arm_obj.animation_data_create()
+    arm_obj.animation_data.action = action
+
+    bpy.context.view_layer.objects.active = arm_obj
+    bpy.ops.object.mode_set(mode="POSE")
+    pbone = arm_obj.pose.bones["Bone_Sprocket"]
+    # Local Y = bone length = axle after primary_bone_axis Y export.
+    pbone.rotation_mode = "XYZ"
+    for frame in range(1, TRACK_FRAMES + 2):
+        progress = (frame - 1) / float(TRACK_FRAMES)
+        # Positive local-Y spin; same reverse flags as belts flip direction in-game.
+        angle = progress * SPROCKET_REVS * 2.0 * math.pi
+        bpy.context.scene.frame_set(frame)
+        pbone.rotation_euler = (0.0, angle, 0.0)
+        pbone.keyframe_insert(data_path="rotation_euler", frame=frame)
+    _set_fcurve_linear(action)
+    bpy.ops.object.mode_set(mode="OBJECT")
+    bpy.context.scene.frame_set(1)
+
+    print("%s: %d tris, %.3f revs/circuit, action %s %d frames" % (
+        name, len(mesh_obj.data.polygons), SPROCKET_REVS, action.name, TRACK_FRAMES))
+    return arm_obj, mesh_obj
+
+
+def export_sprocket(arm_obj, mesh_obj, filename):
+    """Export sprocket FBX whose only take is named Track_Run."""
+    export_track(arm_obj, mesh_obj, filename)
 
 
 def _build_belt_mesh(name, sign, charts, rects, density, image_path):
@@ -1231,7 +1861,10 @@ def main(do_export=True):
     build_track_frame(body, 1)
     build_track_frame(body, -1)
     build_body(body)
-    build_blade(body)
+    # Blade is a separate static part so Lua can hinge it up/down.
+    blade = Builder()
+    blade.charts = body.charts
+    build_blade(blade)
     density, rects = best_pack(body.charts)
 
     wheel = Builder()
@@ -1247,20 +1880,25 @@ def main(do_export=True):
                    inner=[[p[0] - TRACK_Y0, p[1]] for p in INNER],
                    y0=TRACK_Y0, perimeter=PERIM, belt_u=BELT_U, shoe=SHOE,
                    shoe_count=SHOE_COUNT, pitch=PITCH,
+                   plate_len=PLATE_LEN, plate_t=PLATE_T, grouser_h=GROUSER_H,
+                   grouser_w=GROUSER_W, belt_t=BELT_T, edge_angle_deg=EDGE_ANGLE_DEG,
                    idler_y=IDLER_Y, idler_z=IDLER_R, sprocket=list(SPROCKET)),
-        blade=dict(width=BLADE_W, arc=BLADE_ARC),
+        # C-frame rear pin (builder metres). Lua hinge uses script units = m * SCRIPT_UNITS_PER_M.
+        blade=dict(width=BLADE_W, arc=BLADE_ARC, hinge_y=0.70, hinge_z=0.51),
     )
     with open(ATLAS_JSON, "w") as f:
         json.dump(atlas, f, indent=1)
 
     shell = os.path.join(TEX_DIR, "vehicle_crawlerdozer_shell.png")
     body_obj = make_object("CrawlerDozer_Body", body, rects, density, ORIGIN_H, shell)
+    blade_obj = make_object("CrawlerDozer_Blade", blade, rects, density, ORIGIN_H, shell)
     wheel_obj = make_object("CrawlerDozer_Wheel", wheel, wheel_rects, 1.0, 0.0,
                             os.path.join(TEX_DIR, "vehicle_crawlerdozer_wheel.png"))
 
     if do_export:
         os.makedirs(FBX_DIR, exist_ok=True)
         export_mesh(body_obj, "vehicle_CrawlerDozer.fbx")
+        export_mesh(blade_obj, "vehicle_CrawlerDozer_Blade.fbx")
         export_mesh(wheel_obj, "vehicles_WheelCrawlerDozer.fbx")
         # Plant pair on static + skinned: TRACK_STATIC_* bake/axes, script 90 180 180.
         export_static_belt(
@@ -1274,20 +1912,89 @@ def main(do_export=True):
         export_track(arm_l, track_l, "vehicle_CrawlerDozer_Track_L.fbx")
         arm_r, track_r = make_track_object("CrawlerDozer_Track_R", -1, body.charts, rects, density, shell)
         export_track(arm_r, track_r, "vehicle_CrawlerDozer_Track_R.fbx")
+        sp_l_arm, sp_l = make_sprocket_object(
+            "CrawlerDozer_Sprocket_L", 1, body.charts, rects, density, shell)
+        export_sprocket(sp_l_arm, sp_l, "vehicle_CrawlerDozer_Sprocket_L.fbx")
+        sp_r_arm, sp_r = make_sprocket_object(
+            "CrawlerDozer_Sprocket_R", -1, body.charts, rects, density, shell)
+        export_sprocket(sp_r_arm, sp_r, "vehicle_CrawlerDozer_Sprocket_R.fbx")
     else:
         arm_l, track_l = make_track_object("CrawlerDozer_Track_L", 1, body.charts, rects, density, shell)
         arm_r, track_r = make_track_object("CrawlerDozer_Track_R", -1, body.charts, rects, density, shell)
+        sp_l_arm, sp_l = make_sprocket_object(
+            "CrawlerDozer_Sprocket_L", 1, body.charts, rects, density, shell)
+        sp_r_arm, sp_r = make_sprocket_object(
+            "CrawlerDozer_Sprocket_R", -1, body.charts, rects, density, shell)
 
     pts = [p for f in body.faces for p in f[0]]
     size = [max(p[i] for p in pts) - min(p[i] for p in pts) for i in range(3)]
     print("atlas density %d px/m, %d charts" % (density, len(rects)))
     print("body: %d tris, %.2f x %.2f x %.2f m (W x L x H)" % (len(body_obj.data.polygons), *size))
+    print("blade: %d tris (separate part)" % len(blade_obj.data.polygons))
     print("script units: %.3f x %.3f x %.3f" % tuple(s * SCRIPT_UNITS_PER_M for s in size))
     print("wheel: %d tris" % len(wheel_obj.data.polygons))
     print("tracks: %d + %d tris, %d shoes/side, %d frames" % (
         len(track_l.data.polygons), len(track_r.data.polygons), SHOE_COUNT, TRACK_FRAMES))
-    return body_obj, wheel_obj, arm_l, track_l, arm_r, track_r
+    print("sprockets: %d + %d tris, %.3f revs/circuit" % (
+        len(sp_l.data.polygons), len(sp_r.data.polygons), SPROCKET_REVS))
+    return body_obj, blade_obj, wheel_obj, arm_l, track_l, arm_r, track_r
+
+
+def export_body_only():
+    """Rebuild + export body/blade/wheel FBX only (skip skinned tracks/sprockets)."""
+    bpy.ops.object.select_all(action="SELECT")
+    bpy.ops.object.delete(use_global=False)
+    for block in (bpy.data.actions, bpy.data.armatures, bpy.data.meshes):
+        for datablock in list(block):
+            block.remove(datablock)
+
+    body = Builder()
+    declare_charts(body)
+    build_track_frame(body, 1)
+    build_track_frame(body, -1)
+    build_body(body)
+    blade = Builder()
+    blade.charts = body.charts
+    build_blade(blade)
+    density, rects = best_pack(body.charts)
+
+    wheel = Builder()
+    wheel.swatch("steel")
+    wheel.cyl((-WHEEL_W / 2, 0, 0), (WHEEL_W / 2, 0, 0), WHEEL_R, 8, "steel", cap1="steel", cap0="steel")
+    wheel_rects = {"steel": dict(x=TEX * 0.1, y=TEX * 0.1, w=TEX * 0.8, h=TEX * 0.8)}
+
+    atlas = dict(
+        tex=TEX, density=density, pad=PAD,
+        charts={name: dict(body.charts[name], x=r["x"], y=r["y"], pw=r["w"], ph=r["h"]) for name, r in rects.items()},
+        track=dict(outer=[[p[0] - TRACK_Y0, p[1]] for p in OUTER],
+                   inner=[[p[0] - TRACK_Y0, p[1]] for p in INNER],
+                   y0=TRACK_Y0, perimeter=PERIM, belt_u=BELT_U, shoe=SHOE,
+                   shoe_count=SHOE_COUNT, pitch=PITCH,
+                   plate_len=PLATE_LEN, plate_t=PLATE_T, grouser_h=GROUSER_H,
+                   grouser_w=GROUSER_W, belt_t=BELT_T, edge_angle_deg=EDGE_ANGLE_DEG,
+                   idler_y=IDLER_Y, idler_z=IDLER_R, sprocket=list(SPROCKET)),
+        blade=dict(width=BLADE_W, arc=BLADE_ARC, hinge_y=0.70, hinge_z=0.51),
+    )
+    with open(ATLAS_JSON, "w") as f:
+        json.dump(atlas, f, indent=1)
+
+    shell = os.path.join(TEX_DIR, "vehicle_crawlerdozer_shell.png")
+    body_obj = make_object("CrawlerDozer_Body", body, rects, density, ORIGIN_H, shell)
+    blade_obj = make_object("CrawlerDozer_Blade", blade, rects, density, ORIGIN_H, shell)
+    wheel_obj = make_object("CrawlerDozer_Wheel", wheel, wheel_rects, 1.0, 0.0,
+                            os.path.join(TEX_DIR, "vehicle_crawlerdozer_wheel.png"))
+    os.makedirs(FBX_DIR, exist_ok=True)
+    export_mesh(body_obj, "vehicle_CrawlerDozer.fbx")
+    export_mesh(blade_obj, "vehicle_CrawlerDozer_Blade.fbx")
+    export_mesh(wheel_obj, "vehicles_WheelCrawlerDozer.fbx")
+    pts = [p for f in body.faces for p in f[0]]
+    size = [max(p[i] for p in pts) - min(p[i] for p in pts) for i in range(3)]
+    print("body-only export ok: %d tris, %.2f x %.2f x %.2f m, atlas %d px/m (%d charts)" % (
+        len(body_obj.data.polygons), *size, density, len(rects)))
 
 
 if __name__ == "__main__":
-    main()
+    if "--body-only" in sys.argv:
+        export_body_only()
+    else:
+        main()

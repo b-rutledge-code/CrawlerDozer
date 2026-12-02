@@ -118,13 +118,32 @@ local function diagnose(player, v)
 		useable = useable and useable:getId() or "nil",
 		useableNoDir = useableAny and useableAny:getId() or "nil",
 		inL = v:isInArea("SeatFrontLeft", player),
-		inR = v:isInArea("SeatFrontRight", player),
 		seat0 = seatBits(0),
-		seat1 = seatBits(1),
 		driving = player:getVehicle() ~= nil,
 		inVehicle = player:getVehicle() and player:getVehicle():getScript():getName() or "nil",
 		engineRunning = v:isEngineRunning(),
 		speed = v:getCurrentSpeedKmHour(),
+		steering = v.getCurrentSteering and v:getCurrentSteering() or nil,
+		steerNorm = CrawlerDozer.steeringNorm and CrawlerDozer.steeringNorm(v) or nil,
+		scriptSteeringClamp = (function()
+			local script = v.getScript and v:getScript()
+			if not script or not script.getSteeringClamp then
+				return nil
+			end
+			local maxSpd = script.maxSpeed or 7
+			return {
+				atRest = script:getSteeringClamp(0),
+				atMax = script:getSteeringClamp(maxSpd),
+				maxSpeed = maxSpd,
+			}
+		end)(),
+		trackRates = (function()
+			if not CrawlerDozer.trackRatesKmh then
+				return nil
+			end
+			local left, right = CrawlerDozer.trackRatesKmh(v)
+			return { left = left, right = right }
+		end)(),
 		fuelPct = v:getRemainingFuelPercentage(),
 		battery = v:getBatteryCharge(),
 		keysInIgnition = v:isKeysInIgnition(),
@@ -230,7 +249,13 @@ local function runDebug(payload)
 	if not player then
 		return { ok = false, error = "no player" }
 	end
-	local v = findDozer(player)
+	local v = player:getVehicle()
+	if v and (not v:getScript() or v:getScript():getName() ~= "CrawlerDozer") then
+		v = nil
+	end
+	if not v then
+		v = findDozer(player)
+	end
 	if not v then
 		return { ok = false, error = "no CrawlerDozer nearby" }
 	end
@@ -279,7 +304,7 @@ local function runDebug(payload)
 		elseif type(payload.forceBand) == "string" then
 			forcedBand = payload.forceBand
 			CrawlerDozer._forceTrackBandById[forceVid] = forcedBand
-			for _, partId in ipairs({ "TrackLeft", "TrackRight" }) do
+			for _, partId in ipairs({ "TrackLeft", "TrackRight", "SprocketLeft", "SprocketRight" }) do
 				local part = v:getPartById(partId)
 				if part then
 					part:setModelVisible("Default", true)
@@ -349,6 +374,12 @@ local function runDebug(payload)
 		end
 		started = { keys = v:isKeysInIgnition(), running = v:isEngineRunning() }
 	end
+	local setSteering = nil
+	if payload and payload.setSteering ~= nil and v.setCurrentSteering then
+		local s = tonumber(payload.setSteering) or 0
+		v:setCurrentSteering(s)
+		setSteering = v:getCurrentSteering()
+	end
 	local cruise = nil
 	if payload and payload.cruise ~= nil then
 		local spd = tonumber(payload.cruise)
@@ -398,9 +429,58 @@ local function runDebug(payload)
 	out.trackRotate = trackRotate
 	out.physics = physics
 	out.started = started
+	out.setSteering = setSteering
 	out.nudged = nudged
 	out.cruise = cruise
 	out.consoleClosed = consoleClosed
+	out.winch = (function()
+		local w = CrawlerDozer.winchMod and CrawlerDozer.winchMod(v) or nil
+		if not w then
+			return { missing = true }
+		end
+		local fair = CrawlerDozer.winchFairleadWorld and CrawlerDozer.winchFairleadWorld(v) or nil
+		local trailer = v:getAttachmentWorldPos("trailer", Vector3f.new())
+		local fairAtt = v:getAttachmentWorldPos("winchfairlead", Vector3f.new())
+		local target = w.targetVehicleId and getVehicleById(w.targetVehicleId) or nil
+		local hitch = nil
+		if target and w.targetAttachment and target.getAttachmentWorldPos then
+			hitch = target:getAttachmentWorldPos(w.targetAttachment, Vector3f.new())
+		end
+		local dist = nil
+		if fair and hitch then
+			dist = CrawlerDozer.winchDistXY(fair:x(), fair:y(), hitch:x(), hitch:y())
+		end
+		local script = v:getScript()
+		local attNames = {}
+		if script and script.getAttachmentCount then
+			for i = 0, script:getAttachmentCount() - 1 do
+				local a = script:getAttachment(i)
+				if a and a.getId then
+					attNames[#attNames + 1] = a:getId()
+				end
+			end
+		end
+		return {
+			state = w.state,
+			reeling = w.reeling == true,
+			carrierId = w.carrierId,
+			targetVehicleId = w.targetVehicleId,
+			targetAttachment = w.targetAttachment,
+			cableLength = w.cableLength,
+			dist = dist,
+			fair = fair and { x = fair:x(), y = fair:y(), z = fair:z() } or nil,
+			fairAtt = fairAtt and { x = fairAtt:x(), y = fairAtt:y(), z = fairAtt:z() } or nil,
+			trailerAtt = trailer and { x = trailer:x(), y = trailer:y(), z = trailer:z() } or nil,
+			targetOk = target ~= nil,
+			targetPhys = target and target.isPhysicsActive and target:isPhysicsActive() or nil,
+			targetStatic = target and target.isStatic or nil,
+			engine = v:isEngineRunning(),
+			isDriver = v:isDriver(player),
+			localPhys = v.isLocalPhysicSim and v:isLocalPhysicSim() or nil,
+			physActive = v.isPhysicsActive and v:isPhysicsActive() or nil,
+			attachments = attNames,
+		}
+	end)()
 	if nudged then
 		out.speedAfter = v:getCurrentSpeedKmHour()
 	end
@@ -481,13 +561,587 @@ local function runPurge(_payload)
 	return { ok = true, removed = #ids, ids = ids }
 end
 
+local function runDumpErrors(_payload)
+	local count = 0
+	if getLuaDebuggerErrorCount then
+		count = getLuaDebuggerErrorCount() or 0
+	end
+	local lines = {}
+	if getLuaDebuggerErrors then
+		local errors = getLuaDebuggerErrors()
+		if errors and errors.size then
+			for i = 0, errors:size() - 1 do
+				lines[#lines + 1] = tostring(errors:get(i))
+			end
+		end
+	end
+	for i = 1, #lines do
+		print("[CrawlerDozer] LUA_ERR " .. i .. ": " .. lines[i])
+	end
+	print("[CrawlerDozer] LUA_ERR count=" .. tostring(count))
+	return { ok = true, count = count, errors = lines }
+end
+
+local function runToggleBlade(payload)
+	local player = getPlayer()
+	if not player then
+		return { ok = false, error = "no_player" }
+	end
+	local vehicle = player:getVehicle()
+	if not CrawlerDozer.isDozer(vehicle) or vehicle:getDriver() ~= player then
+		return { ok = false, error = "not_driving_dozer" }
+	end
+	local height
+	if payload and payload.bladeHeight ~= nil then
+		height = CrawlerDozer.normalizeBladeHeight(payload.bladeHeight)
+	elseif payload and payload.bladeDown ~= nil then
+		if payload.bladeDown == true then
+			height = CrawlerDozer.BLADE_HEIGHT_DIG
+		else
+			height = CrawlerDozer.BLADE_HEIGHT_UP
+		end
+	else
+		height = CrawlerDozer.nextBladeHeight(CrawlerDozer.bladeHeight(vehicle))
+	end
+	if not height then
+		height = CrawlerDozer.BLADE_HEIGHT_UP
+	end
+	CrawlerDozer.setBladeHeight(vehicle, height)
+	if payload and payload.angle ~= nil and CrawlerDozer.BladeAnim and CrawlerDozer.BladeAnim.setAngle then
+		CrawlerDozer.BladeAnim.setAngle(vehicle, tonumber(payload.angle) or 0)
+	elseif CrawlerDozer.BladeAnim and CrawlerDozer.BladeAnim.setTarget then
+		local instant = payload and payload.instant == true
+		CrawlerDozer.BladeAnim.setTarget(vehicle, height, instant)
+	end
+	if isClient() then
+		sendClientCommand(player, CrawlerDozer.MODULE, "setBlade", {
+			vehicle = vehicle:getId(),
+			bladeHeight = height,
+		})
+	elseif isServer() and vehicle.transmitModData then
+		vehicle:transmitModData()
+	end
+	local angle = CrawlerDozer.BladeAnim and CrawlerDozer.BladeAnim.getAngle(vehicle) or nil
+	local part = vehicle:getPartById(CrawlerDozer.BLADE_PART)
+	local model = part and part:getScriptPart() and part:getScriptPart():getModelById(CrawlerDozer.BLADE_MODEL)
+	local ox, oy, oz, rx, ry, rz
+	if model then
+		local off = model:getOffset()
+		local rot = model:getRotate()
+		ox, oy, oz = off:x(), off:y(), off:z()
+		rx, ry, rz = rot:x(), rot:y(), rot:z()
+	end
+	print(string.format(
+		"[CrawlerDozer] toggle_blade height=%s angle=%s fullyDig=%s off=%.3f,%.3f,%.3f rot=%.1f,%.1f,%.1f",
+		tostring(height), tostring(angle), tostring(CrawlerDozer.bladeFullyDig(vehicle)),
+		ox or -1, oy or -1, oz or -1, rx or -1, ry or -1, rz or -1
+	))
+	return {
+		ok = true,
+		bladeHeight = height,
+		bladeDown = CrawlerDozer.bladeDown(vehicle),
+		angle = angle,
+		fullyDig = CrawlerDozer.bladeFullyDig(vehicle),
+		fullyDown = CrawlerDozer.bladeFullyDig(vehicle),
+		offset = { x = ox, y = oy, z = oz },
+		rotate = { x = rx, y = ry, z = rz },
+		hasPart = part ~= nil,
+		hasModel = model ~= nil,
+	}
+end
+
+-- Vehicle Editor: Passengers → FrontLeft → inside (dummy char visible).
+local function runShowDriverSeat(_payload)
+	if not isDebugEnabled or not isDebugEnabled() then
+		return { ok = false, error = "debug not enabled" }
+	end
+	if type(showVehicleEditor) ~= "function" or type(EditVehicleState_InitUI) ~= "function" then
+		return { ok = false, error = "vehicle editor unavailable" }
+	end
+	local scriptName = "Base.CrawlerDozer"
+	local player = getPlayer()
+	if player and player:getVehicle() then
+		local v = player:getVehicle()
+		if v:getScript() and v:getScript():getName() == "CrawlerDozer" then
+			scriptName = v:getScript():getFullName()
+		end
+	end
+	local prevInit = EditVehicleState_InitUI
+	function EditVehicleState_InitUI()
+		prevInit()
+		local UI = EditVehicleState_UI
+		if not UI or not UI.editUI or not UI.editUI.passenger then
+			return
+		end
+		-- Passengers mode: EditPassenger:toUI selects FrontLeft + inside (shows dummy).
+		local combo = UI.editCombo
+		if combo then
+			combo.selected = 5 -- chassis, area, attachment, part, passengers
+		end
+		UI:setEditUI(UI.editUI.passenger)
+	end
+	showVehicleEditor(scriptName)
+	return { ok = true, script = scriptName, note = "MCP bridge pauses until you exit Vehicle Editor" }
+end
+
 local function registerHooks()
 	if PzDevMcpHooks and PzDevMcpHooks.register then
 		PzDevMcpHooks.register("CrawlerDozer.enter_debug", runDebug)
 		PzDevMcpHooks.register("CrawlerDozer.force_enter", runForce)
 		PzDevMcpHooks.register("CrawlerDozer.force_exit", runExit)
 		PzDevMcpHooks.register("CrawlerDozer.purge", runPurge)
-		print("[CrawlerDozer] enter_debug hooks registered (incl purge)")
+		PzDevMcpHooks.register("CrawlerDozer.dump_errors", runDumpErrors)
+		PzDevMcpHooks.register("CrawlerDozer.toggle_blade", runToggleBlade)
+		PzDevMcpHooks.register("CrawlerDozer.drag_probe", function(_payload)
+			local player = getPlayer()
+			local vehicle = player and player:getVehicle() or nil
+			if not CrawlerDozer.isDozer(vehicle) then
+				return { ok = false, error = "not_in_dozer" }
+			end
+			local dbg = CrawlerDozer._bladeDragDebug or {}
+			local localPhys = nil
+			if vehicle.isLocalPhysicSim then
+				localPhys = vehicle:isLocalPhysicSim() and true or false
+			end
+			local providerOk = CrawlerDozer.registerDozerImpulseProvider ~= nil
+			return {
+				ok = true,
+				bladeHeight = CrawlerDozer.bladeHeight(vehicle),
+				bladeDig = CrawlerDozer.bladeDig(vehicle),
+				speedKmh = CrawlerDozer.forwardKmh(vehicle),
+				engine = vehicle:isEngineRunning(),
+				localPhys = localPhys,
+				driverIsLocal = player and player.isLocalPlayer and player:isLocalPlayer() or nil,
+				crawlKmh = CrawlerDozer.BLADE_CRAWL_KMH,
+				dragGain = CrawlerDozer.BLADE_DRAG_GAIN,
+				dragMax = CrawlerDozer.BLADE_DRAG_MAX,
+				impulseBound = CrawlerDozer._dozerImpulseBound == true,
+				providerRegister = providerOk,
+				dbg = dbg,
+			}
+		end)
+		PzDevMcpHooks.register("CrawlerDozer.show_driver_seat", runShowDriverSeat)
+		PzDevMcpHooks.register("CrawlerDozer.reload_vehicles", function(_payload)
+			reloadVehicles()
+			return { ok = true }
+		end)
+		PzDevMcpHooks.register("CrawlerDozer.probe_show_passenger", function(_payload)
+			local player = getPlayer()
+			if not player then
+				return { ok = false, error = "no player" }
+			end
+			local v = player:getVehicle() or findDozer(player)
+			if not v then
+				return { ok = false, error = "no dozer" }
+			end
+			return {
+				ok = true,
+				script = v:getScript() and v:getScript():getFullName() or nil,
+				show0 = v:showPassenger(0),
+				seat = v:getSeat(player),
+				displayModel = getCore():isDisplayPlayerModel(),
+				driving = player:getVehicle() ~= nil,
+			}
+		end)
+		PzDevMcpHooks.register("CrawlerDozer.dwell_probe", function(payload)
+			local player = getPlayer()
+			if not player then
+				return { ok = false, error = "no player" }
+			end
+			local v = player:getVehicle()
+			if not CrawlerDozer.isDozer(v) then
+				return { ok = false, error = "not in dozer" }
+			end
+			if payload and payload.expose == true and CrawlerDozer.exposeCabDoor then
+				CrawlerDozer.exposeCabDoor(v)
+			elseif payload and payload.restore == true and CrawlerDozer.restoreCabDoor then
+				CrawlerDozer.restoreCabDoor(v)
+			end
+			local part = v:getPartById(CrawlerDozer.DWELL_DOOR or "DoorFrontLeft")
+			local door = part and part:getDoor() or nil
+			local area = v:getScript() and v:getScript():getAreaById(CrawlerDozer.DWELL_AREA or "SeatFrontLeft") or nil
+			local cell = getCell()
+			local uprightIn = 0
+			local attackingAdj = 0
+			local attackingIn = 0
+			local samples = {}
+			if cell then
+				local z = math.floor(v:getZ())
+				local cx = math.floor(v:getX())
+				local cy = math.floor(v:getY())
+				local scan = CrawlerDozer.DWELL_SCAN or 3
+				local seen = {}
+				for dx = -scan, scan do
+					for dy = -scan, scan do
+						local sq = cell:getGridSquare(cx + dx, cy + dy, z)
+						if sq then
+							local moving = sq:getMovingObjects()
+							for i = 0, moving:size() - 1 do
+								local obj = moving:get(i)
+								if CrawlerDozer.isUprightZombie and CrawlerDozer.isUprightZombie(obj) and not seen[obj] then
+									seen[obj] = true
+									local inCab = v:isInArea(CrawlerDozer.DWELL_AREA or "SeatFrontLeft", obj)
+									local adj = v:isCharacterAdjacentTo(obj)
+									local targeting = obj:getTarget() == player
+									local attacking = obj:isAttacking()
+									if inCab then
+										uprightIn = uprightIn + 1
+									end
+									if targeting and attacking and adj then
+										attackingAdj = attackingAdj + 1
+										if inCab then
+											attackingIn = attackingIn + 1
+										end
+									end
+									if adj or inCab then
+										local lp = v:getLocalPos(obj:getX(), obj:getY(), obj:getZ(), Vector3f.new())
+										table.insert(samples, {
+											inCab = inCab,
+											adj = adj,
+											targeting = targeting,
+											attacking = attacking,
+											state = obj.getCurrentStateName and obj:getCurrentStateName() or nil,
+											x = obj:getX(),
+											y = obj:getY(),
+											lx = lp and lp:x() or nil,
+											ly = lp and lp:y() or nil,
+											lz = lp and lp:z() or nil,
+										})
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+			local dwell = CrawlerDozer.getDwellDebug and CrawlerDozer.getDwellDebug() or nil
+			local bd = player:getBodyDamage()
+			if payload and payload.ungod == true and player.setGodMod then
+				player:setGodMod(false)
+			end
+			return {
+				ok = true,
+				speed = v:getCurrentSpeedKmHour(),
+				bladeHeight = CrawlerDozer.bladeHeight(v),
+				bladeDown = CrawlerDozer.bladeDown(v),
+				clearWanted = CrawlerDozer.dwellClearWanted and CrawlerDozer.dwellClearWanted(v) or nil,
+				doorItem = part and part:getInventoryItem() ~= nil,
+				doorOpen = door and door:isOpen() or nil,
+				doorCond = part and part:getCondition() or nil,
+				areaX = area and area.x or nil,
+				areaY = area and area.y or nil,
+				areaW = area and area.w or nil,
+				areaH = area and area.h or nil,
+				health = bd and bd:getOverallBodyHealth() or player:getHealth(),
+				scratched = bd and bd:getNumPartsScratched() or nil,
+				bitten = bd and bd:getNumPartsBitten() or nil,
+				injured = bd and bd:HasInjury() or nil,
+				god = player:isGodMod() and true or false,
+				uprightInCab = uprightIn,
+				attackingAdjacent = attackingAdj,
+				attackingInCab = attackingIn,
+				dwell = dwell,
+				samples = samples,
+			}
+		end)
+		PzDevMcpHooks.register("CrawlerDozer.crush_probe", function(payload)
+			local player = getPlayer()
+			if not player then
+				return { ok = false, error = "no player" }
+			end
+			local v = player:getVehicle()
+			if not CrawlerDozer.isDozer(v) then
+				return { ok = false, error = "not in dozer" }
+			end
+			local cell = getCell()
+			if not cell then
+				return { ok = false, error = "no cell" }
+			end
+			local z = math.floor(v:getZ())
+			local cx = math.floor(v:getX())
+			local cy = math.floor(v:getY())
+			local scan = CrawlerDozer.CRUSH_SCAN_NOSE or 3
+			local acted = 0
+			if payload and (payload.killToCorpse or payload.makeProne) then
+				for dx = -scan, scan do
+					for dy = -scan, scan do
+						local sq = cell:getGridSquare(cx + dx, cy + dy, z)
+						if sq then
+							local moving = sq:getMovingObjects()
+							for i = moving:size() - 1, 0, -1 do
+								local obj = moving:get(i)
+								if instanceof(obj, "IsoZombie") and obj:isAlive() then
+									if payload.killToCorpse then
+										obj:Kill(player)
+										acted = acted + 1
+									elseif payload.makeProne then
+										if obj.setOnFloor then
+											obj:setOnFloor(true)
+										end
+										if obj.setCrawler then
+											obj:setCrawler(true)
+										end
+										if obj.setKnockedDown then
+											obj:setKnockedDown(true)
+										end
+										acted = acted + 1
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+			local bodies = {}
+			local zombies = {}
+			local staticCount = 0
+			local movingCount = 0
+			for dx = -scan, scan do
+				for dy = -scan, scan do
+					local sq = cell:getGridSquare(cx + dx, cy + dy, z)
+					if sq then
+						local statics = sq:getStaticMovingObjects()
+						staticCount = staticCount + statics:size()
+						for i = 0, statics:size() - 1 do
+							local obj = statics:get(i)
+							if instanceof(obj, "IsoDeadBody") then
+								local ox, oy, oz = obj:getX(), obj:getY(), obj:getZ()
+								table.insert(bodies, {
+									x = ox,
+									y = oy,
+									under = CrawlerDozer.inCrushFootprint(v, ox, oy, oz),
+									nose = CrawlerDozer.inNoseStrip(v, ox, oy, oz),
+									corpseSize = obj:getModData() and obj:getModData().corpseSize or nil,
+								})
+							end
+						end
+						local moving = sq:getMovingObjects()
+						movingCount = movingCount + moving:size()
+						for i = 0, moving:size() - 1 do
+							local obj = moving:get(i)
+							if instanceof(obj, "IsoZombie") then
+								local ox, oy, oz = obj:getX(), obj:getY(), obj:getZ()
+								table.insert(zombies, {
+									x = ox,
+									y = oy,
+									alive = obj:isAlive(),
+									prone = obj:isProne(),
+									grounded = CrawlerDozer.isGroundedZombie(obj),
+									ragdoll = obj:isRagdoll() or obj:isRagdollSimulationActive(),
+									crushTarget = CrawlerDozer.isCrushZombieTarget(obj),
+									under = CrawlerDozer.inCrushFootprint(v, ox, oy, oz),
+									nose = CrawlerDozer.inNoseStrip(v, ox, oy, oz),
+								})
+							end
+						end
+					end
+				end
+			end
+			local blade = v:getAttachmentWorldPos("blade", Vector3f.new())
+			return {
+				ok = true,
+				bladeHeight = CrawlerDozer.bladeHeight(v),
+				bladeUp = CrawlerDozer.bladeUp(v),
+				crushWanted = CrawlerDozer.crushWanted(v),
+				speed = v:getCurrentSpeedKmHour(),
+				engine = v:isEngineRunning(),
+				gas = v:isGasPedalPressed(),
+				noseDepth = CrawlerDozer.CRUSH_NOSE_DEPTH,
+				vx = v:getX(),
+				vy = v:getY(),
+				bladeX = blade and blade:x() or nil,
+				bladeY = blade and blade:y() or nil,
+				acted = acted,
+				staticCount = staticCount,
+				movingCount = movingCount,
+				bodyCount = #bodies,
+				zombieCount = #zombies,
+				bodies = bodies,
+				zombies = zombies,
+			}
+		end)
+		-- On-foot hook eligibility (why Hook Winch missing on a nearby car).
+		PzDevMcpHooks.register("CrawlerDozer.winch_hook_diag", function(payload)
+			local player = getPlayer()
+			if not player then
+				return { ok = false, error = "no player" }
+			end
+			local carrying = CrawlerDozer.findCarryingDozer(player)
+			local interact = ISVehicleMenu and ISVehicleMenu.getVehicleToInteractWith and ISVehicleMenu.getVehicleToInteractWith(player) or nil
+			local near = player.getNearVehicle and player:getNearVehicle() or nil
+			local useable = player.getUseableVehicle and player:getUseableVehicle() or nil
+			local target = nil
+			if payload and payload.vehicleId then
+				target = getVehicleById(tonumber(payload.vehicleId))
+			end
+			target = target or near or useable or interact
+			local out = {
+				ok = true,
+				pid = CrawlerDozer.playerWinchId(player),
+				carryingId = carrying and carrying:getId() or nil,
+				carryingState = carrying and CrawlerDozer.winchState(carrying) or nil,
+				carrierId = carrying and CrawlerDozer.winchMod(carrying) and CrawlerDozer.winchMod(carrying).carrierId or nil,
+				interact = interact and interact:getScriptName() or nil,
+				near = near and near:getScriptName() or nil,
+				useable = useable and useable:getScriptName() or nil,
+				targetScript = target and target:getScriptName() or nil,
+				targetId = target and target:getId() or nil,
+			}
+			if not carrying then
+				out.error = "no carrying dozer"
+				return out
+			end
+			if not target or target == carrying then
+				out.error = "no target vehicle"
+				return out
+			end
+			local fair = CrawlerDozer.winchFairleadWorld(carrying)
+			local attach, hitchDist = CrawlerDozer.winchBestHitch(target, player:getX(), player:getY())
+			local hitch = attach and target:getAttachmentWorldPos(attach, Vector3f.new()) or nil
+			local hx = hitch and hitch:x() or target:getX()
+			local hy = hitch and hitch:y() or target:getY()
+			local cableDist = fair and CrawlerDozer.winchCableDist(carrying, fair, hx, hy) or nil
+			local straight = fair and CrawlerDozer.winchDistXY(fair:x(), fair:y(), hx, hy) or nil
+			local hull = player:DistToProper(target)
+			local path, pathLen, side = nil, nil, nil
+			local fLoc, eLoc = nil, nil
+			if fair and carrying.getLocalPos then
+				local fl = carrying:getLocalPos(fair:x(), fair:y(), 0, Vector3f.new())
+				local el = carrying:getLocalPos(hx, hy, 0, Vector3f.new())
+				fLoc = fl and { x = fl:x(), y = fl:y(), z = fl:z() } or nil
+				eLoc = el and { x = el:x(), y = el:y(), z = el:z() } or nil
+				path, pathLen, side = CrawlerDozer.winchCablePath(carrying, fair, hx, hy, fair:z())
+			end
+			local pts = {}
+			if path then
+				for i = 1, #path do
+					pts[#pts + 1] = { x = path[i].x, y = path[i].y, lx = path[i].lx, lz = path[i].lz }
+				end
+			end
+			out.attach = attach
+			out.hitchDist = hitchDist
+			out.hullDist = hull
+			out.cableDist = cableDist
+			out.straightDist = straight
+			out.pathLen = pathLen
+			out.wrapSide = side
+			out.fairLocal = fLoc
+			out.endLocal = eLoc
+			out.pathPts = pts
+			out.hookDistLimit = CrawlerDozer.WINCH_HOOK_DIST
+			out.maxDistLimit = CrawlerDozer.WINCH_MAX_DIST
+			out.hitchOk = attach ~= nil and hitchDist <= CrawlerDozer.WINCH_HOOK_DIST
+			out.cableOk = cableDist ~= nil and cableDist <= CrawlerDozer.WINCH_MAX_DIST
+			out.wouldShowHook = out.hitchOk and out.cableOk
+			out.hitch = hitch and { x = hx, y = hy } or nil
+			if payload and payload.doHook and out.wouldShowHook and CrawlerDozer.Server and CrawlerDozer.Server.hookWinch then
+				CrawlerDozer.Server.hookWinch(player, { vehicle = carrying:getId(), target = target:getId() })
+				local w = CrawlerDozer.winchMod(carrying)
+				out.hookedState = w and w.state or nil
+				out.hookedTarget = w and w.targetVehicleId or nil
+				out.hookedLen = w and w.cableLength or nil
+			end
+			return out
+		end)
+		-- Hook nearest other vehicle + start reel (winch pull rewrite verify).
+		PzDevMcpHooks.register("CrawlerDozer.winch_test", function(payload)
+			local player = getPlayer()
+			if not player then
+				return { ok = false, error = "no player" }
+			end
+			local dozer = player:getVehicle()
+			if not CrawlerDozer.isDozer(dozer) or dozer:getDriver() ~= player then
+				return { ok = false, error = "not driving dozer" }
+			end
+			if not dozer:isEngineRunning() then
+				dozer:tryStartEngine(true)
+			end
+			local action = payload and payload.action or "hook_reel"
+			local w = CrawlerDozer.winchMod(dozer)
+			if action == "status" then
+				local target = w.targetVehicleId and getVehicleById(w.targetVehicleId)
+				local fair = CrawlerDozer.winchFairleadWorld(dozer)
+				local dist = nil
+				if target and fair and w.targetAttachment then
+					local hitch = target:getAttachmentWorldPos(w.targetAttachment, Vector3f.new())
+					if hitch then
+						dist = CrawlerDozer.winchDistXY(fair:x(), fair:y(), hitch:x(), hitch:y())
+					end
+				end
+				return {
+					ok = true,
+					state = w.state,
+					reeling = w.reeling == true,
+					cableLength = w.cableLength,
+					targetVehicleId = w.targetVehicleId,
+					dist = dist,
+					brake = target and target.getBrakingForce and target:getBrakingForce() or nil,
+					targetScript = target and target:getScriptName() or nil,
+				}
+			end
+			if action == "unhook" then
+				if CrawlerDozer.Server and CrawlerDozer.Server.unhookWinch then
+					CrawlerDozer.Server.unhookWinch(player, { vehicle = dozer:getId() })
+				end
+				return { ok = true, unhooked = true }
+			end
+			if action == "reel" then
+				if w.state ~= CrawlerDozer.WINCH_STATE_HOOKED then
+					return { ok = false, error = "not hooked" }
+				end
+				if not dozer:isEngineRunning() then
+					dozer:tryStartEngine(true)
+				end
+				w.reeling = true
+				return { ok = true, reeling = true, cableLength = w.cableLength, targetVehicleId = w.targetVehicleId }
+			end
+			local cell = player:getCell()
+			local vehicles = cell and cell:getVehicles()
+			local best, bestDist = nil, 999
+			if vehicles then
+				local it = vehicles:iterator()
+				while it:hasNext() do
+					local other = it:next()
+					if other ~= dozer then
+						local d = CrawlerDozer.winchDistXY(dozer:getX(), dozer:getY(), other:getX(), other:getY())
+						if d < bestDist and d <= CrawlerDozer.WINCH_MAX_DIST then
+							best, bestDist = other, d
+						end
+					end
+				end
+			end
+			if not best then
+				return { ok = false, error = "no target in range" }
+			end
+			local attach = CrawlerDozer.winchBestHitch(best, dozer:getX(), dozer:getY())
+			if not attach then
+				attach = "trailer"
+			end
+			local fair = CrawlerDozer.winchFairleadWorld(dozer)
+			local hitch = best:getAttachmentWorldPos(attach, Vector3f.new())
+			local cableDist = bestDist
+			if fair and hitch then
+				cableDist = CrawlerDozer.winchDistXY(fair:x(), fair:y(), hitch:x(), hitch:y())
+			end
+			w.state = CrawlerDozer.WINCH_STATE_HOOKED
+			w.carrierId = nil
+			w.targetVehicleId = best:getId()
+			w.targetAttachment = attach
+			w.cableLength = math.max(CrawlerDozer.WINCH_MIN_DIST, cableDist)
+			-- Board settle clears leftover reeling and keeps cableLength; pass action=reel to start haul.
+			w.reeling = action == "reel"
+			return {
+				ok = true,
+				hooked = true,
+				reeling = w.reeling == true,
+				targetId = best:getId(),
+				targetScript = best:getScriptName(),
+				attach = attach,
+				dist = cableDist,
+				brakeBefore = best.getBrakingForce and best:getBrakingForce() or nil,
+			}
+		end)
+		print("[CrawlerDozer] enter_debug hooks registered (incl purge, toggle_blade, show_driver_seat)")
 	end
 end
 

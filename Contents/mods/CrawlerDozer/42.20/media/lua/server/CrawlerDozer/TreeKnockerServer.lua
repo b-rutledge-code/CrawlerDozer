@@ -29,16 +29,24 @@ local function playerIsDriver(player, vehicle)
 	return player and vehicle and CrawlerDozer.isDozer(vehicle) and vehicle:getDriver() == player
 end
 
-function CrawlerDozer.Server.setBlade(player, vehicleId, down)
+function CrawlerDozer.Server.setBlade(player, vehicleId, heightOrDown)
 	local vehicle = getVehicleById(vehicleId)
 	if not playerIsDriver(player, vehicle) then
 		return
 	end
-	vehicle:getModData().bladeDown = down == true
+	local height = CrawlerDozer.normalizeBladeHeight(heightOrDown)
+	if not height then
+		if heightOrDown == true then
+			height = CrawlerDozer.BLADE_HEIGHT_DIG
+		else
+			height = CrawlerDozer.BLADE_HEIGHT_UP
+		end
+	end
+	CrawlerDozer.setBladeHeight(vehicle, height)
 	if isServer() and vehicle.transmitModData then
 		vehicle:transmitModData()
 	end
-	if not down then
+	if height ~= CrawlerDozer.BLADE_HEIGHT_DIG then
 		pushes[vehicleId] = nil
 	end
 end
@@ -63,6 +71,45 @@ local function findTree(sq)
 	return nil
 end
 
+local bladeScratch = Vector3f.new()
+
+local function gearNumber(vehicle)
+	if vehicle and vehicle.getTransmissionNumber then
+		return vehicle:getTransmissionNumber() or 0
+	end
+	return 0
+end
+
+-- Active push stays valid while dig blade, forward gear band, and blade stay near the trunk.
+local function pushStillValid(vehicle, args)
+	if not vehicle or not args then
+		return false
+	end
+	if not CrawlerDozer.bladeDig(vehicle) or not vehicle:isEngineRunning() then
+		return false
+	end
+	if gearNumber(vehicle) < 0 then
+		return false
+	end
+	local speed = CrawlerDozer.forwardKmh(vehicle)
+	if speed < CrawlerDozer.PUSH_REVERSE_KMH or speed > CrawlerDozer.KNOCK_SPEED_MAX then
+		return false
+	end
+	local blade = vehicle:getAttachmentWorldPos("blade", bladeScratch)
+	if not blade then
+		return false
+	end
+	return CrawlerDozer.bladeNearTrunk(blade, args.x, args.y, CrawlerDozer.PUSH_CONTACT_SERVER_HALF)
+end
+
+function CrawlerDozer.Server.cancelPush(player, args)
+	local vehicle = getVehicleById(args.vehicle)
+	if not playerIsDriver(player, vehicle) then
+		return
+	end
+	pushes[args.vehicle] = nil
+end
+
 -- Driver reports continued contact. The clock starts on the first packet of a contact
 -- and resets when the tree changes or the reports gap out.
 function CrawlerDozer.Server.pushTree(player, args)
@@ -70,14 +117,14 @@ function CrawlerDozer.Server.pushTree(player, args)
 	if not playerIsDriver(player, vehicle) then
 		return
 	end
-	if not CrawlerDozer.bladeDown(vehicle) then
+	if not pushStillValid(vehicle, args) then
 		pushes[args.vehicle] = nil
 		return
 	end
 	local speed = CrawlerDozer.forwardKmh(vehicle)
 	local prev = pushes[args.vehicle]
 	-- New contact only while crawling; active pushes keep ticking through bounce spikes.
-	if not prev and (speed < -0.3 or speed > CrawlerDozer.KNOCK_SPEED_MAX) then
+	if not prev and (speed < CrawlerDozer.PUSH_REVERSE_KMH or speed > CrawlerDozer.KNOCK_SPEED_MAX) then
 		return
 	end
 	local now = getTimestampMs()
@@ -125,7 +172,8 @@ function CrawlerDozer.Server.knockTree(player, args)
 	if not playerIsDriver(player, vehicle) then
 		return
 	end
-	if not CrawlerDozer.bladeDown(vehicle) then
+	if not pushStillValid(vehicle, args) then
+		pushes[args.vehicle] = nil
 		return
 	end
 	local push = pushes[args.vehicle]
@@ -256,7 +304,7 @@ function CrawlerDozer.Server.scrapeDirt(player, args)
 	if not playerIsDriver(player, vehicle) then
 		return
 	end
-	if not CrawlerDozer.bladeDown(vehicle) then
+	if not CrawlerDozer.bladeDig(vehicle) then
 		return
 	end
 	if CrawlerDozer.forwardKmh(vehicle) < CrawlerDozer.SCRAPE_MIN_SPEED then
@@ -304,11 +352,17 @@ Events.OnClientCommand.Add(function(module, command, player, args)
 		return
 	end
 	if command == "setBlade" then
-		CrawlerDozer.Server.setBlade(player, args.vehicle, args.bladeDown)
+		local height = args.bladeHeight
+		if height == nil then
+			height = args.bladeDown
+		end
+		CrawlerDozer.Server.setBlade(player, args.vehicle, height)
 	elseif command == "pushTree" then
 		CrawlerDozer.Server.pushTree(player, args)
 	elseif command == "knockTree" then
 		CrawlerDozer.Server.knockTree(player, args)
+	elseif command == "cancelPush" then
+		CrawlerDozer.Server.cancelPush(player, args)
 	elseif command == "scrapeDirt" then
 		CrawlerDozer.Server.scrapeDirt(player, args)
 	end

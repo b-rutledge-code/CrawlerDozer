@@ -37,6 +37,25 @@ function FallOverlay:new()
 	return o
 end
 
+-- Java UIElement.onRightMouseDown: a Lua handler that returns nil consumes the
+-- click (unlike left click, which honors consumeMouseEvents). Empty ISUIElement
+-- stubs return nil, so this fullscreen overlay would eat world context menus.
+function FallOverlay:onRightMouseDown(_x, _y)
+	return false
+end
+
+function FallOverlay:onRightMouseUp(_x, _y)
+	return false
+end
+
+function FallOverlay:onMouseDown(_x, _y)
+	return false
+end
+
+function FallOverlay:onMouseUp(_x, _y)
+	return false
+end
+
 function FallOverlay:initialise()
 	ISUIElement.initialise(self)
 end
@@ -57,8 +76,10 @@ function FallOverlay:render()
 		self.javaObject:setHeight(sh)
 	end
 	if #active == 0 then
+		self:setVisible(false)
 		return
 	end
+	self:setVisible(true)
 	local player = getPlayer()
 	if not player then
 		return
@@ -192,9 +213,6 @@ end
 
 if not CrawlerDozer._fallingTreeFxBound then
 	CrawlerDozer._fallingTreeFxBound = true
-	Events.OnGameStart.Add(function()
-		ensureOverlay()
-		registerFxTestHook()
-	end)
+	Events.OnGameStart.Add(registerFxTestHook)
 end
 registerFxTestHook()
