@@ -99,9 +99,10 @@ module Base
 		sound
 		{
 			alarm = VehicleAlarmVan,
-			engine = VehicleEngineStepVan,
-			engineStart = VehicleEngineStepVan,
-			engineTurnOff = VehicleEngineStepVan,
+			/* Silent FMOD-less placeholder; CrawlerDozerSound.lua owns the diesel loop. */
+			engine = CrawlerDozerEngineSilent,
+			engineStart = CrawlerDozerEngineStart,
+			engineTurnOff = CrawlerDozerEngineStop,
 			horn = VehicleHornVan,
 			ignitionFail = VehicleIgnitionFailStepVan,
 		}
@@ -275,16 +276,64 @@ module Base
 			}
 		}
 
-		/* Blade assembly — DumpTruck bed pattern: Lua writes model offset/rotate. */
+		/* Blade: 3 rest poses + Blade01-32 live pool (DumpTruckBed sticky slots). */
 		part Blade
 		{
 			category = nodisplay,
+			setAllModelsVisible = false,
+			/* Ground rest (BLADE_ANGLE_GROUND = 0). */
 			model Default
 			{
 				file = CrawlerDozer_Blade,
 				offset = 0.0000 0.0000 0.0000,
 				rotate = 0.0000 0.0000 0.0000,
 			}
+			/* Up rest (BLADE_ANGLE_UP = -28; hinge Y 0.004 Z 0.294). */
+			model PoseUp
+			{
+				file = CrawlerDozer_Blade,
+				offset = 0.0000 -0.1376 0.0363,
+				rotate = -28.0000 0.0000 0.0000,
+			}
+			/* Dig rest (BLADE_ANGLE_DIG = 10). */
+			model PoseDig
+			{
+				file = CrawlerDozer_Blade,
+				offset = 0.0000 0.0511 0.0038,
+				rotate = 10.0000 0.0000 0.0000,
+			}
+			model Blade01 { file = CrawlerDozer_Blade, offset = 0.0000 0.0000 0.0000, rotate = 0.0000 0.0000 0.0000, }
+			model Blade02 { file = CrawlerDozer_Blade, offset = 0.0000 0.0000 0.0000, rotate = 0.0000 0.0000 0.0000, }
+			model Blade03 { file = CrawlerDozer_Blade, offset = 0.0000 0.0000 0.0000, rotate = 0.0000 0.0000 0.0000, }
+			model Blade04 { file = CrawlerDozer_Blade, offset = 0.0000 0.0000 0.0000, rotate = 0.0000 0.0000 0.0000, }
+			model Blade05 { file = CrawlerDozer_Blade, offset = 0.0000 0.0000 0.0000, rotate = 0.0000 0.0000 0.0000, }
+			model Blade06 { file = CrawlerDozer_Blade, offset = 0.0000 0.0000 0.0000, rotate = 0.0000 0.0000 0.0000, }
+			model Blade07 { file = CrawlerDozer_Blade, offset = 0.0000 0.0000 0.0000, rotate = 0.0000 0.0000 0.0000, }
+			model Blade08 { file = CrawlerDozer_Blade, offset = 0.0000 0.0000 0.0000, rotate = 0.0000 0.0000 0.0000, }
+			model Blade09 { file = CrawlerDozer_Blade, offset = 0.0000 0.0000 0.0000, rotate = 0.0000 0.0000 0.0000, }
+			model Blade10 { file = CrawlerDozer_Blade, offset = 0.0000 0.0000 0.0000, rotate = 0.0000 0.0000 0.0000, }
+			model Blade11 { file = CrawlerDozer_Blade, offset = 0.0000 0.0000 0.0000, rotate = 0.0000 0.0000 0.0000, }
+			model Blade12 { file = CrawlerDozer_Blade, offset = 0.0000 0.0000 0.0000, rotate = 0.0000 0.0000 0.0000, }
+			model Blade13 { file = CrawlerDozer_Blade, offset = 0.0000 0.0000 0.0000, rotate = 0.0000 0.0000 0.0000, }
+			model Blade14 { file = CrawlerDozer_Blade, offset = 0.0000 0.0000 0.0000, rotate = 0.0000 0.0000 0.0000, }
+			model Blade15 { file = CrawlerDozer_Blade, offset = 0.0000 0.0000 0.0000, rotate = 0.0000 0.0000 0.0000, }
+			model Blade16 { file = CrawlerDozer_Blade, offset = 0.0000 0.0000 0.0000, rotate = 0.0000 0.0000 0.0000, }
+			model Blade17 { file = CrawlerDozer_Blade, offset = 0.0000 0.0000 0.0000, rotate = 0.0000 0.0000 0.0000, }
+			model Blade18 { file = CrawlerDozer_Blade, offset = 0.0000 0.0000 0.0000, rotate = 0.0000 0.0000 0.0000, }
+			model Blade19 { file = CrawlerDozer_Blade, offset = 0.0000 0.0000 0.0000, rotate = 0.0000 0.0000 0.0000, }
+			model Blade20 { file = CrawlerDozer_Blade, offset = 0.0000 0.0000 0.0000, rotate = 0.0000 0.0000 0.0000, }
+			model Blade21 { file = CrawlerDozer_Blade, offset = 0.0000 0.0000 0.0000, rotate = 0.0000 0.0000 0.0000, }
+			model Blade22 { file = CrawlerDozer_Blade, offset = 0.0000 0.0000 0.0000, rotate = 0.0000 0.0000 0.0000, }
+			model Blade23 { file = CrawlerDozer_Blade, offset = 0.0000 0.0000 0.0000, rotate = 0.0000 0.0000 0.0000, }
+			model Blade24 { file = CrawlerDozer_Blade, offset = 0.0000 0.0000 0.0000, rotate = 0.0000 0.0000 0.0000, }
+			model Blade25 { file = CrawlerDozer_Blade, offset = 0.0000 0.0000 0.0000, rotate = 0.0000 0.0000 0.0000, }
+			model Blade26 { file = CrawlerDozer_Blade, offset = 0.0000 0.0000 0.0000, rotate = 0.0000 0.0000 0.0000, }
+			model Blade27 { file = CrawlerDozer_Blade, offset = 0.0000 0.0000 0.0000, rotate = 0.0000 0.0000 0.0000, }
+			model Blade28 { file = CrawlerDozer_Blade, offset = 0.0000 0.0000 0.0000, rotate = 0.0000 0.0000 0.0000, }
+			model Blade29 { file = CrawlerDozer_Blade, offset = 0.0000 0.0000 0.0000, rotate = 0.0000 0.0000 0.0000, }
+			model Blade30 { file = CrawlerDozer_Blade, offset = 0.0000 0.0000 0.0000, rotate = 0.0000 0.0000 0.0000, }
+			model Blade31 { file = CrawlerDozer_Blade, offset = 0.0000 0.0000 0.0000, rotate = 0.0000 0.0000 0.0000, }
+			model Blade32 { file = CrawlerDozer_Blade, offset = 0.0000 0.0000 0.0000, rotate = 0.0000 0.0000 0.0000, }
 			lua
 			{
 				init = CrawlerDozer.Init.Blade,

@@ -18,6 +18,40 @@ local PROBE_FORWARD = 0
 local PROBE_SIDE = 0
 local SCRAPE_SIDE = 1
 
+local function playPushSound(vehicle, soundName)
+	if CrawlerDozer.Sound and CrawlerDozer.Sound.playWorld then
+		return CrawlerDozer.Sound.playWorld(vehicle, soundName, 1.0)
+	end
+	return nil
+end
+
+local function stopPushSound(vehicle, handle)
+	if handle and CrawlerDozer.Sound and CrawlerDozer.Sound.stopHandle then
+		CrawlerDozer.Sound.stopHandle(vehicle, handle)
+	end
+end
+
+local function tickPushAudio(vehicle, now, held, holdMs)
+	if not pushLocal or not vehicle then
+		return
+	end
+	local shakeMs = CrawlerDozer.SOUND_TREE_SHAKE_MS or 2200
+	local creakMs = CrawlerDozer.SOUND_TREE_CREAK_MS or 1500
+	local snapFrac = CrawlerDozer.SOUND_WOOD_SNAP_FRAC or 0.75
+	if not pushLocal.lastShakeSoundMs or (now - pushLocal.lastShakeSoundMs) >= shakeMs then
+		pushLocal.lastShakeSoundMs = now
+		playPushSound(vehicle, CrawlerDozer.SOUND_TREE_SHAKE)
+	end
+	if not pushLocal.lastCreakSoundMs or (now - pushLocal.lastCreakSoundMs) >= creakMs then
+		pushLocal.lastCreakSoundMs = now
+		playPushSound(vehicle, CrawlerDozer.SOUND_TREE_CREAK)
+	end
+	if not pushLocal.snapPlayed and holdMs > 0 and held >= holdMs * snapFrac then
+		pushLocal.snapPlayed = true
+		playPushSound(vehicle, CrawlerDozer.SOUND_WOOD_SNAP)
+	end
+end
+
 local function shakeTree(tree, now, force)
 	if not tree or not tree.WeaponHitEffects then
 		return
@@ -168,6 +202,8 @@ local function clearPush(vehicle)
 		if lockedTree and lockedTree.setHighlighted then
 			lockedTree:setHighlighted(false)
 		end
+		stopPushSound(vehicle, pushLocal.shakeHandle)
+		stopPushSound(vehicle, pushLocal.creakHandle)
 		local vehicleId = pushLocal.vehicleId
 		if not vehicleId and vehicle then
 			vehicleId = vehicle:getId()
@@ -342,6 +378,9 @@ local function onTick()
 		local args = pushArgs(vehicle, fx, fy)
 		sendAuth("pushTree", args)
 		local held = now - pushLocal.startMs
+		if pushing then
+			tickPushAudio(vehicle, now, held, pushLocal.holdMs)
+		end
 		if held >= pushLocal.holdMs then
 			if not pushLocal.knockLogged then
 				pushLocal.knockLogged = true
@@ -349,6 +388,10 @@ local function onTick()
 					"[CrawlerDozer] knock tree=%d,%d,%d held=%.0fms need=%.0fms",
 					pushLocal.x, pushLocal.y, pushLocal.z, held, pushLocal.holdMs
 				))
+			end
+			if not pushLocal.finalSnapPlayed then
+				pushLocal.finalSnapPlayed = true
+				playPushSound(vehicle, CrawlerDozer.SOUND_WOOD_SNAP)
 			end
 			sendAuth("knockTree", args)
 		end
@@ -379,6 +422,10 @@ local function onTick()
 		lastGasMs = now,
 		holdMs = holdMs,
 		size = size,
+		snapPlayed = false,
+		finalSnapPlayed = false,
+		lastShakeSoundMs = 0,
+		lastCreakSoundMs = 0,
 	}
 	print(string.format(
 		"[CrawlerDozer] push start tree=%d,%d,%d speed=%.2f size=%d hold=%.0fms",

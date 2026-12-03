@@ -622,8 +622,9 @@ local function runToggleBlade(payload)
 		vehicle:transmitModData()
 	end
 	local angle = CrawlerDozer.BladeAnim and CrawlerDozer.BladeAnim.getAngle(vehicle) or nil
+	local activeModelId = CrawlerDozer.BladeAnim and CrawlerDozer.BladeAnim.getActiveModelId(vehicle) or CrawlerDozer.BLADE_MODEL
 	local part = vehicle:getPartById(CrawlerDozer.BLADE_PART)
-	local model = part and part:getScriptPart() and part:getScriptPart():getModelById(CrawlerDozer.BLADE_MODEL)
+	local model = part and part:getScriptPart() and part:getScriptPart():getModelById(activeModelId)
 	local ox, oy, oz, rx, ry, rz
 	if model then
 		local off = model:getOffset()
@@ -632,8 +633,8 @@ local function runToggleBlade(payload)
 		rx, ry, rz = rot:x(), rot:y(), rot:z()
 	end
 	print(string.format(
-		"[CrawlerDozer] toggle_blade height=%s angle=%s fullyDig=%s off=%.3f,%.3f,%.3f rot=%.1f,%.1f,%.1f",
-		tostring(height), tostring(angle), tostring(CrawlerDozer.bladeFullyDig(vehicle)),
+		"[CrawlerDozer] toggle_blade height=%s angle=%s model=%s fullyDig=%s off=%.3f,%.3f,%.3f rot=%.1f,%.1f,%.1f",
+		tostring(height), tostring(angle), tostring(activeModelId), tostring(CrawlerDozer.bladeFullyDig(vehicle)),
 		ox or -1, oy or -1, oz or -1, rx or -1, ry or -1, rz or -1
 	))
 	return {
@@ -641,6 +642,7 @@ local function runToggleBlade(payload)
 		bladeHeight = height,
 		bladeDown = CrawlerDozer.bladeDown(vehicle),
 		angle = angle,
+		activeModel = activeModelId,
 		fullyDig = CrawlerDozer.bladeFullyDig(vehicle),
 		fullyDown = CrawlerDozer.bladeFullyDig(vehicle),
 		offset = { x = ox, y = oy, z = oz },

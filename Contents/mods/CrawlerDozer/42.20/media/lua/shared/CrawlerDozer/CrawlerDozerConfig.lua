@@ -17,7 +17,27 @@ CrawlerDozer.BLADE_TRAVEL_SECONDS = 1.5
 CrawlerDozer.BLADE_HINGE_Y = 0.004
 CrawlerDozer.BLADE_HINGE_Z = 0.294
 CrawlerDozer.BLADE_PART = "Blade"
+-- Rest models (immutable script transforms). BLADE_MODEL is Ground.
 CrawlerDozer.BLADE_MODEL = "Default"
+CrawlerDozer.BLADE_MODEL_UP = "PoseUp"
+CrawlerDozer.BLADE_MODEL_DIG = "PoseDig"
+CrawlerDozer.BLADE_REST_MODELS = {
+	CrawlerDozer.BLADE_MODEL_UP,
+	CrawlerDozer.BLADE_MODEL,
+	CrawlerDozer.BLADE_MODEL_DIG,
+}
+CrawlerDozer.BLADE_POOL_SIZE = 32
+CrawlerDozer.BLADE_POOL_MODELS = {}
+for i = 1, CrawlerDozer.BLADE_POOL_SIZE do
+	CrawlerDozer.BLADE_POOL_MODELS[i] = string.format("Blade%02d", i)
+end
+CrawlerDozer.BLADE_ALL_MODELS = {}
+for _, modelId in ipairs(CrawlerDozer.BLADE_REST_MODELS) do
+	CrawlerDozer.BLADE_ALL_MODELS[#CrawlerDozer.BLADE_ALL_MODELS + 1] = modelId
+end
+for _, modelId in ipairs(CrawlerDozer.BLADE_POOL_MODELS) do
+	CrawlerDozer.BLADE_ALL_MODELS[#CrawlerDozer.BLADE_ALL_MODELS + 1] = modelId
+end
 CrawlerDozer.BLADE_CYCLE = {
 	CrawlerDozer.BLADE_HEIGHT_UP,
 	CrawlerDozer.BLADE_HEIGHT_GROUND,
@@ -88,6 +108,22 @@ CrawlerDozer.CRUSH_SCAN = 2
 CrawlerDozer.CRUSH_NOSE_DEPTH = 1.4
 CrawlerDozer.CRUSH_SCAN_NOSE = 4
 
+-- Blade Ground/Dig living plow (vehicle-local XZ, same space as getLocalPos / WINCH_WRAP_*).
+CrawlerDozer.BLADE_PLOW_HX = 1.05
+CrawlerDozer.BLADE_PLOW_Z_FRONT = 2.05
+CrawlerDozer.BLADE_PLOW_RADIUS = 0.25
+CrawlerDozer.BLADE_PLOW_REVERSE_KMH = -0.2
+CrawlerDozer.BLADE_PLOW_REMOTE_MS = 100
+-- Lateral peel per tick toward the nearer blade corner (~1.8 tiles/s at 60 Hz).
+CrawlerDozer.BLADE_PLOW_SPILL_STEP = 0.03
+-- Re-trigger stagger / path interrupt at most this often while surfing the blade.
+CrawlerDozer.BLADE_PLOW_STAGGER_MS = 900
+CrawlerDozer.BLADE_PLOW_STAGGER_MOD = "crawlerDozerPlowStaggerAt"
+-- Corpses only plow while rolling forward (or jammed forward with gas).
+CrawlerDozer.BLADE_CORPSE_PLOW_MIN_KMH = 0.2
+-- Shared proximity scan radius (covers crush nose + cab dwell).
+CrawlerDozer.PROX_SCAN = 4
+
 -- Cab dwell meter (open OROPS): upright zeds at cab while slow → pressure → breach.
 CrawlerDozer.DWELL_CLEAR_KMH = 3.0
 CrawlerDozer.DWELL_WARN_MS = 12000
@@ -155,6 +191,38 @@ CrawlerDozer.WINCH_STATE_STOWED = "stowed"
 CrawlerDozer.WINCH_STATE_CARRYING = "carrying"
 CrawlerDozer.WINCH_STATE_HOOKED = "hooked"
 
+-- Custom vehicle audio (file clips + Lua gain/pitch).
+CrawlerDozer.SOUND_ENGINE_LOOP = "CrawlerDozerEngineLoop"
+CrawlerDozer.SOUND_TRACK_LOOP = "CrawlerDozerTrackLoop"
+CrawlerDozer.SOUND_DIRT_SCRAPE = "CrawlerDozerDirtScrapeLoop"
+CrawlerDozer.SOUND_WINCH_LOOP = "CrawlerDozerWinchLoop"
+CrawlerDozer.SOUND_BLADE_RAISE = "CrawlerDozerBladeRaise"
+CrawlerDozer.SOUND_BLADE_LOWER = "CrawlerDozerBladeLower"
+CrawlerDozer.SOUND_TREE_CREAK = "CrawlerDozerTreeCreak"
+CrawlerDozer.SOUND_TREE_SHAKE = "CrawlerDozerTreeShake"
+CrawlerDozer.SOUND_WOOD_SNAP = "CrawlerDozerWoodSnap"
+-- Diesel loop: RPM maps getEngineSpeed() 0..7000 into pitch/volume.
+CrawlerDozer.SOUND_ENGINE_RPM_MAX = 7000
+CrawlerDozer.SOUND_ENGINE_PITCH_IDLE = 0.88
+CrawlerDozer.SOUND_ENGINE_PITCH_PEAK = 1.22
+CrawlerDozer.SOUND_ENGINE_VOL_IDLE = 0.78
+CrawlerDozer.SOUND_ENGINE_VOL_PEAK = 1.0
+-- Track loop: starts at TRACK_START_KMH, hysteresis release below TRACK_STOP_KMH.
+CrawlerDozer.SOUND_TRACK_START_KMH = 0.3
+CrawlerDozer.SOUND_TRACK_STOP_KMH = 0.25
+CrawlerDozer.SOUND_TRACK_PITCH_MIN = 0.82
+CrawlerDozer.SOUND_TRACK_PITCH_MAX = 1.18
+CrawlerDozer.SOUND_TRACK_VOL_MIN = 0.25
+CrawlerDozer.SOUND_TRACK_VOL_MAX = 0.85
+CrawlerDozer.SOUND_TRACK_VOL_FULL_KMH = 5.0
+CrawlerDozer.SOUND_SCRAPE_VOL = 0.75
+CrawlerDozer.SOUND_WINCH_VOL = 0.80
+CrawlerDozer.SOUND_BLADE_VOL = 0.90
+-- Tree push one-shots while locked on a trunk.
+CrawlerDozer.SOUND_TREE_SHAKE_MS = 2200
+CrawlerDozer.SOUND_TREE_CREAK_MS = 1500
+CrawlerDozer.SOUND_WOOD_SNAP_FRAC = 0.75
+
 function CrawlerDozer.isDozer(vehicle)
 	return vehicle and vehicle:getScript() and vehicle:getScript():getName() == CrawlerDozer.SCRIPT
 end
@@ -166,6 +234,15 @@ function CrawlerDozer.bladeAngleForHeight(height)
 		return CrawlerDozer.BLADE_ANGLE_GROUND
 	end
 	return CrawlerDozer.BLADE_ANGLE_UP
+end
+
+function CrawlerDozer.bladeModelForHeight(height)
+	if height == CrawlerDozer.BLADE_HEIGHT_DIG then
+		return CrawlerDozer.BLADE_MODEL_DIG
+	elseif height == CrawlerDozer.BLADE_HEIGHT_GROUND then
+		return CrawlerDozer.BLADE_MODEL
+	end
+	return CrawlerDozer.BLADE_MODEL_UP
 end
 
 function CrawlerDozer.normalizeBladeHeight(height)
@@ -247,6 +324,41 @@ function CrawlerDozer.bladeFullyDown(vehicle)
 	return CrawlerDozer.bladeFullyDig(vehicle)
 end
 
+-- Ground or Dig mesh has reached / passed the Ground hinge angle.
+function CrawlerDozer.bladePlowReady(vehicle)
+	local height = CrawlerDozer.bladeHeight(vehicle)
+	if height ~= CrawlerDozer.BLADE_HEIGHT_GROUND and height ~= CrawlerDozer.BLADE_HEIGHT_DIG then
+		return false
+	end
+	local angle = CrawlerDozer.bladeAngleForHeight(height)
+	if CrawlerDozer.BladeAnim and CrawlerDozer.BladeAnim.getAngle then
+		angle = CrawlerDozer.BladeAnim.getAngle(vehicle) or angle
+	end
+	return angle >= (CrawlerDozer.BLADE_ANGLE_GROUND - 0.5)
+end
+
+-- Parked or forward with a lowered blade; reverse disengages.
+function CrawlerDozer.bladePlowWanted(vehicle)
+	if not CrawlerDozer.isDozer(vehicle) then
+		return false
+	end
+	if not CrawlerDozer.bladePlowReady(vehicle) then
+		return false
+	end
+	return CrawlerDozer.forwardKmh(vehicle) >= CrawlerDozer.BLADE_PLOW_REVERSE_KMH
+end
+
+-- Living zombie eligible for blade plow (active Bullet ragdolls stay on crush).
+function CrawlerDozer.isBladePlowZombie(chr)
+	if not chr or not instanceof(chr, "IsoZombie") or not chr:isAlive() then
+		return false
+	end
+	if chr:isRagdollSimulationActive() then
+		return false
+	end
+	return true
+end
+
 function CrawlerDozer.forwardKmh(vehicle)
 	return vehicle:getCurrentSpeedKmHour()
 end
@@ -262,6 +374,77 @@ function CrawlerDozer.forwardPushing(vehicle)
 	end
 	local gear = vehicle:getTransmissionNumber()
 	return gear ~= nil and gear > 0
+end
+
+-- Corpses plow while blade ready and moving forward (or jammed with forward gas).
+function CrawlerDozer.bladeCorpsePlowWanted(vehicle)
+	if not CrawlerDozer.isDozer(vehicle) then
+		return false
+	end
+	if not CrawlerDozer.bladePlowReady(vehicle) then
+		return false
+	end
+	if CrawlerDozer.forwardKmh(vehicle) >= CrawlerDozer.BLADE_CORPSE_PLOW_MIN_KMH then
+		return true
+	end
+	return CrawlerDozer.forwardPushing(vehicle)
+end
+
+local function squareCoordsEqual(a, b)
+	if not a or not b then
+		return false
+	end
+	return a:getX() == b:getX() and a:getY() == b:getY() and a:getZ() == b:getZ()
+end
+
+-- Relocate an IsoDeadBody; soft-transfer square when the grid cell changes.
+-- No removeCorpse/addCorpse (drops diedBoneTransforms). No invalidateCorpse (atlas wipe).
+-- Must dirty FBO corpse cache: renderCorpsesInWorld only walks cachedSquares_Corpses,
+-- rebuilt when the chunk level is dirty — otherwise the body blinks off until something
+-- else dirties the chunk. 130 = DIRTY_CORPSE|OBJECT_REMOVE; 66 = DIRTY_CORPSE|OBJECT_ADD.
+-- Compare squares by x/y/z — Lua == on Java userdata is unreliable.
+-- remove(body) is ArrayList.remove(Object); never remove(luaNumber) (wrong overload / freeze).
+function CrawlerDozer.applyBladeCorpsePush(body, nx, ny)
+	if not body or nx == nil or ny == nil then
+		return false
+	end
+	local cell = getCell()
+	if not cell then
+		return false
+	end
+	local oz = body:getZ() or 0
+	local oldSq = body:getSquare()
+	local newSq = cell:getGridSquare(math.floor(nx), math.floor(ny), math.floor(oz))
+	if not newSq then
+		return false
+	end
+	body:setX(nx)
+	body:setY(ny)
+	if squareCoordsEqual(oldSq, newSq) then
+		local statics = newSq:getStaticMovingObjects()
+		if not statics:contains(body) then
+			statics:add(body)
+			body:invalidateRenderChunkLevel(66)
+		end
+		return true
+	end
+	if oldSq then
+		body:invalidateRenderChunkLevel(130)
+	end
+	local newStatics = newSq:getStaticMovingObjects()
+	if not newStatics:contains(body) then
+		newStatics:add(body)
+	end
+	body:setSquare(newSq)
+	body:setCurrent(newSq)
+	if oldSq then
+		local oldStatics = oldSq:getStaticMovingObjects()
+		if oldStatics:contains(body) then
+			oldStatics:remove(body)
+		end
+	end
+	body:invalidateRenderChunkLevel(66)
+	return true
 end
 
 function CrawlerDozer.bladeNearTrunk(blade, x, y, half)
@@ -498,6 +681,249 @@ function CrawlerDozer.inCrushOrNose(vehicle, wx, wy, wz)
 		return true
 	end
 	return CrawlerDozer.bladeUp(vehicle) and CrawlerDozer.inNoseStrip(vehicle, wx, wy, wz)
+end
+
+local plowLocal = Vector3f.new()
+local plowWorld = Vector3f.new()
+local proxCache = { id = nil, stamp = nil, zombies = nil }
+
+local function proxStamp()
+	local core = getCore and getCore() or nil
+	if core and core.getFrameCounter then
+		return core:getFrameCounter()
+	end
+	return getTimestampMs()
+end
+
+local function squareHasStandingTree(sq)
+	if not sq then
+		return false
+	end
+	if sq.getTree then
+		local tree = sq:getTree()
+		if tree then
+			return true
+		end
+	end
+	local objs = sq:getObjects()
+	for o = 0, objs:size() - 1 do
+		if instanceof(objs:get(o), "IsoTree") then
+			return true
+		end
+	end
+	return false
+end
+
+-- True when a zombie may stand at (wx, wy, wz) from curSq without clipping walls/trees/void.
+function CrawlerDozer.bladePlowTileClear(curSq, wx, wy, wz)
+	local cell = getCell()
+	if not cell then
+		return false
+	end
+	local dst = cell:getGridSquare(math.floor(wx), math.floor(wy), math.floor(wz))
+	if not dst or not dst:TreatAsSolidFloor() then
+		return false
+	end
+	if squareHasStandingTree(dst) then
+		return false
+	end
+	if curSq and curSq ~= dst and curSq.isBlockedTo and curSq:isBlockedTo(dst) then
+		return false
+	end
+	return true
+end
+
+-- Chassis front in vehicle-local Z (getLocalPos space).
+function CrawlerDozer.bladePlowChassisFront(vehicle)
+	local script = vehicle and vehicle:getScript()
+	if not script then
+		return 0.96
+	end
+	local ext = script:getExtents()
+	local com = script:getCenterOfMassOffset()
+	return com:z() + ext:z() / 2
+end
+
+-- Local XZ blade strip ahead of the chassis (absolute getLocalPos space).
+function CrawlerDozer.inBladePlowZone(vehicle, wx, wy, wz)
+	if not vehicle then
+		return false
+	end
+	local pos = vehicle:getLocalPos(wx, wy, wz or 0, plowLocal)
+	local lx, lz = pos:x(), pos:z()
+	local hx = CrawlerDozer.BLADE_PLOW_HX
+	local zFront = CrawlerDozer.BLADE_PLOW_Z_FRONT
+	local radius = CrawlerDozer.BLADE_PLOW_RADIUS
+	local zRear = CrawlerDozer.bladePlowChassisFront(vehicle)
+	return lx >= -hx and lx <= hx and lz >= zRear and lz <= (zFront + radius)
+end
+
+local function localToWorldXY(vehicle, lx, lz, out)
+	local w = vehicle:getWorldPos(lx, 0, lz, out or plowWorld)
+	return w:x(), w:y()
+end
+
+-- Corpses: hold on the blade face at current lateral position (no side peel).
+-- Returns wx, wy when clear; nil when trapped / already clear of zone.
+function CrawlerDozer.computeBladeCorpsePushTarget(vehicle, wx, wy, wz, curSq)
+	if not vehicle or wx == nil or wy == nil then
+		return nil
+	end
+	wz = wz or 0
+	if not CrawlerDozer.inBladePlowZone(vehicle, wx, wy, wz) then
+		return nil
+	end
+	local pos = vehicle:getLocalPos(wx, wy, wz, plowLocal)
+	local lx = pos:x()
+	local zFace = CrawlerDozer.BLADE_PLOW_Z_FRONT + CrawlerDozer.BLADE_PLOW_RADIUS
+	local nx, ny = localToWorldXY(vehicle, lx, zFace, plowWorld)
+	if CrawlerDozer.bladePlowTileClear(curSq, nx, ny, wz) then
+		return nx, ny
+	end
+	nx, ny = localToWorldXY(vehicle, lx, CrawlerDozer.BLADE_PLOW_Z_FRONT, plowWorld)
+	if CrawlerDozer.bladePlowTileClear(curSq, nx, ny, wz) then
+		return nx, ny
+	end
+	return nil
+end
+
+-- Living: hold on the blade face and drift toward the nearer left/right corner.
+-- Returns wx, wy when a clear destination exists; nil when trapped / already clear of zone.
+function CrawlerDozer.computeBladePushTarget(vehicle, wx, wy, wz, curSq)
+	if not vehicle or wx == nil or wy == nil then
+		return nil
+	end
+	wz = wz or 0
+	if not CrawlerDozer.inBladePlowZone(vehicle, wx, wy, wz) then
+		return nil
+	end
+	local pos = vehicle:getLocalPos(wx, wy, wz, plowLocal)
+	local lx = pos:x()
+	local zFace = CrawlerDozer.BLADE_PLOW_Z_FRONT + CrawlerDozer.BLADE_PLOW_RADIUS
+	local hx = CrawlerDozer.BLADE_PLOW_HX
+	local radius = CrawlerDozer.BLADE_PLOW_RADIUS
+	local spill = CrawlerDozer.BLADE_PLOW_SPILL_STEP
+	local side = 1
+	if lx < 0 then
+		side = -1
+	end
+	local cornerX = side * (hx + radius)
+	local targetX = lx + side * spill
+	if (side > 0 and targetX > cornerX) or (side < 0 and targetX < cornerX) then
+		targetX = cornerX
+	end
+
+	local function tryAt(tx, tz)
+		local nx, ny = localToWorldXY(vehicle, tx, tz, plowWorld)
+		if CrawlerDozer.bladePlowTileClear(curSq, nx, ny, wz) then
+			return nx, ny
+		end
+		return nil
+	end
+
+	local nx, ny = tryAt(targetX, zFace)
+	if nx then
+		return nx, ny
+	end
+	-- Blocked ahead-lateral: keep walking lx toward the corner in larger steps.
+	local x = lx
+	local step = math.max(spill, 0.2)
+	while (side > 0 and x < cornerX) or (side < 0 and x > cornerX) do
+		x = x + side * step
+		if (side > 0 and x > cornerX) or (side < 0 and x < cornerX) then
+			x = cornerX
+		end
+		nx, ny = tryAt(x, zFace)
+		if nx then
+			return nx, ny
+		end
+		if x == cornerX then
+			break
+		end
+	end
+	nx, ny = tryAt(cornerX, CrawlerDozer.BLADE_PLOW_Z_FRONT)
+	if nx then
+		return nx, ny
+	end
+	return nil
+end
+
+function CrawlerDozer.applyBladePush(chr, nx, ny)
+	if not chr or nx == nil or ny == nil then
+		return false
+	end
+	if chr.getPathFindBehavior2 then
+		local pf = chr:getPathFindBehavior2()
+		if pf and pf.cancel then
+			pf:cancel()
+		end
+	end
+	local data = chr:getModData()
+	local now = getTimestampMs()
+	local last = data[CrawlerDozer.BLADE_PLOW_STAGGER_MOD]
+	if not last or (now - last) >= CrawlerDozer.BLADE_PLOW_STAGGER_MS then
+		data[CrawlerDozer.BLADE_PLOW_STAGGER_MOD] = now
+		if chr.setStaggerBack then
+			chr:setStaggerBack(true)
+		end
+	end
+	chr:setX(nx)
+	chr:setY(ny)
+	if chr.setCurrentSquareFromPosition then
+		chr:setCurrentSquareFromPosition(nx, ny)
+	end
+	return true
+end
+
+-- One neighborhood zombie scan per vehicle per frame (BladePush / CabDwell / ZombieCrush).
+function CrawlerDozer.getNearbyZombies(vehicle)
+	if not vehicle then
+		return nil
+	end
+	local id = vehicle:getId()
+	local stamp = proxStamp()
+	if proxCache.id == id and proxCache.stamp == stamp and proxCache.zombies then
+		return proxCache.zombies
+	end
+	local cell = getCell()
+	if not cell then
+		proxCache.id = id
+		proxCache.stamp = stamp
+		proxCache.zombies = {}
+		return proxCache.zombies
+	end
+	local z = math.floor(vehicle:getZ())
+	local cx = math.floor(vehicle:getX())
+	local cy = math.floor(vehicle:getY())
+	local scan = CrawlerDozer.PROX_SCAN
+	local zombies = {}
+	local seen = {}
+	for dx = -scan, scan do
+		for dy = -scan, scan do
+			local sq = cell:getGridSquare(cx + dx, cy + dy, z)
+			if sq then
+				local moving = sq:getMovingObjects()
+				for i = 0, moving:size() - 1 do
+					local obj = moving:get(i)
+					if instanceof(obj, "IsoZombie") then
+						local oid = obj:getOnlineID()
+						local key = oid
+						if key == nil or key == -1 then
+							key = obj
+						end
+						if not seen[key] then
+							seen[key] = true
+							table.insert(zombies, obj)
+						end
+					end
+				end
+			end
+		end
+	end
+	proxCache.id = id
+	proxCache.stamp = stamp
+	proxCache.zombies = zombies
+	return zombies
 end
 
 -- Separate scratches: fairlead + hitch must not share a Vector3f (aliasing

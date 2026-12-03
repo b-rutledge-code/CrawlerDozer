@@ -35,28 +35,33 @@ local function collectTargets(vehicle)
 	local bodies = {}
 	local seenZ = {}
 	local seenB = {}
+
+	local nearby = CrawlerDozer.getNearbyZombies(vehicle)
+	if nearby then
+		for i = 1, #nearby do
+			local obj = nearby[i]
+			if CrawlerDozer.isCrushZombieTarget(obj)
+				and CrawlerDozer.inCrushOrNose(vehicle, obj:getX(), obj:getY(), obj:getZ())
+			then
+				local id = obj:getOnlineID()
+				if not seenZ[id] then
+					seenZ[id] = true
+					table.insert(zombies, {
+						id = id,
+						x = obj:getX(),
+						y = obj:getY(),
+						z = obj:getZ(),
+					})
+				end
+			end
+		end
+	end
+
+	-- Corpses stay on a dedicated static scan (not in the shared zombie cache).
 	for dx = -scan, scan do
 		for dy = -scan, scan do
 			local sq = cell:getGridSquare(cx + dx, cy + dy, z)
 			if sq then
-				local moving = sq:getMovingObjects()
-				for i = 0, moving:size() - 1 do
-					local obj = moving:get(i)
-					if CrawlerDozer.isCrushZombieTarget(obj)
-						and CrawlerDozer.inCrushOrNose(vehicle, obj:getX(), obj:getY(), obj:getZ())
-					then
-						local id = obj:getOnlineID()
-						if not seenZ[id] then
-							seenZ[id] = true
-							table.insert(zombies, {
-								id = id,
-								x = obj:getX(),
-								y = obj:getY(),
-								z = obj:getZ(),
-							})
-						end
-					end
-				end
 				local statics = sq:getStaticMovingObjects()
 				for i = 0, statics:size() - 1 do
 					local obj = statics:get(i)

@@ -46,7 +46,7 @@ function CrawlerDozer.Init.Sprocket(vehicle, part)
 end
 
 function CrawlerDozer.Init.Blade(vehicle, part)
-	part:setModelVisible("Default", true)
+	part:setModelVisible(CrawlerDozer.bladeModelForHeight(CrawlerDozer.bladeHeight(vehicle)), true)
 end
 
 function CrawlerDozer.Init.Tire(vehicle, part)

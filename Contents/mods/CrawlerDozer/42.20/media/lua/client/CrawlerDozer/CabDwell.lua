@@ -40,35 +40,21 @@ local function resetLocal()
 end
 
 local function scanCabZombies(vehicle, player)
-	local cell = getCell()
-	if not cell then
+	local zombies = CrawlerDozer.getNearbyZombies(vehicle)
+	if not zombies then
 		return 0, 0
 	end
-	local z = math.floor(vehicle:getZ())
-	local cx = math.floor(vehicle:getX())
-	local cy = math.floor(vehicle:getY())
-	local scan = CrawlerDozer.DWELL_SCAN
 	local upright = 0
 	local attacking = 0
-	local seen = {}
-	for dx = -scan, scan do
-		for dy = -scan, scan do
-			local sq = cell:getGridSquare(cx + dx, cy + dy, z)
-			if sq then
-				local moving = sq:getMovingObjects()
-				for i = 0, moving:size() - 1 do
-					local obj = moving:get(i)
-					if CrawlerDozer.isUprightZombie(obj) and not seen[obj] then
-						seen[obj] = true
-						if CrawlerDozer.inDwellCab(vehicle, obj) then
-							upright = upright + 1
-						end
-						-- AttackVehicleState: targeting the driver and adjacent to the hull.
-						if obj:getTarget() == player and obj:isAttacking() and vehicle:isCharacterAdjacentTo(obj) then
-							attacking = attacking + 1
-						end
-					end
-				end
+	for i = 1, #zombies do
+		local obj = zombies[i]
+		if CrawlerDozer.isUprightZombie(obj) then
+			if CrawlerDozer.inDwellCab(vehicle, obj) then
+				upright = upright + 1
+			end
+			-- AttackVehicleState: targeting the driver and adjacent to the hull.
+			if obj:getTarget() == player and obj:isAttacking() and vehicle:isCharacterAdjacentTo(obj) then
+				attacking = attacking + 1
 			end
 		end
 	end

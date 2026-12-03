@@ -9,4 +9,135 @@ module Base
 			volume = 1.0,
 		}
 	}
+
+	/* Silent placeholder so vanilla EngineSound stays quiet; Lua owns the diesel loop. */
+	sound CrawlerDozerEngineSilent
+	{
+		category = Vehicle,
+		loop = true,
+		clip
+		{
+			file = media/sound/crawlerdozer_silent.ogg,
+			volume = 0.0,
+		}
+	}
+
+	sound CrawlerDozerEngineStart
+	{
+		category = Vehicle,
+		clip
+		{
+			file = media/sound/crawlerdozer_engine_start.ogg,
+			volume = 1.0,
+		}
+	}
+
+	sound CrawlerDozerEngineLoop
+	{
+		category = Vehicle,
+		loop = true,
+		clip
+		{
+			file = media/sound/crawlerdozer_engine_loop.ogg,
+			volume = 1.0,
+		}
+	}
+
+	sound CrawlerDozerEngineStop
+	{
+		category = Vehicle,
+		clip
+		{
+			file = media/sound/crawlerdozer_engine_stop.ogg,
+			volume = 1.0,
+		}
+	}
+
+	sound CrawlerDozerTrackLoop
+	{
+		category = Vehicle,
+		loop = true,
+		clip
+		{
+			file = media/sound/crawlerdozer_track_loop.ogg,
+			volume = 1.0,
+		}
+	}
+
+	sound CrawlerDozerBladeRaise
+	{
+		category = Vehicle,
+		clip
+		{
+			file = media/sound/crawlerdozer_blade_raise.ogg,
+			volume = 1.0,
+		}
+	}
+
+	sound CrawlerDozerBladeLower
+	{
+		category = Vehicle,
+		clip
+		{
+			file = media/sound/crawlerdozer_blade_lower.ogg,
+			volume = 1.0,
+		}
+	}
+
+	sound CrawlerDozerDirtScrapeLoop
+	{
+		category = Vehicle,
+		loop = true,
+		clip
+		{
+			file = media/sound/crawlerdozer_dirt_scrape_loop.ogg,
+			volume = 1.0,
+		}
+	}
+
+	sound CrawlerDozerWinchLoop
+	{
+		category = Vehicle,
+		loop = true,
+		clip
+		{
+			file = media/sound/crawlerdozer_winch_loop.ogg,
+			volume = 1.0,
+		}
+	}
+
+	sound CrawlerDozerTreeCreak
+	{
+		category = Vehicle,
+		clip
+		{
+			file = media/sound/crawlerdozer_tree_creak.ogg,
+			volume = 1.0,
+		}
+	}
+
+	sound CrawlerDozerTreeShake
+	{
+		category = Vehicle,
+		clip
+		{
+			file = media/sound/crawlerdozer_tree_shake.ogg,
+			volume = 1.0,
+		}
+	}
+
+	sound CrawlerDozerWoodSnap
+	{
+		category = Vehicle,
+		clip
+		{
+			file = media/sound/crawlerdozer_wood_snap_01.ogg,
+			volume = 1.0,
+		}
+		clip
+		{
+			file = media/sound/crawlerdozer_wood_snap_02.ogg,
+			volume = 1.0,
+		}
+	}
 }
