@@ -1,4 +1,4 @@
--- Authority for blade state, size-scaled tree push, tree removal, delayed logs, and dirt scrape.
+-- Authority for blade state, size-scaled tree push, tree removal, delayed logs, dirt scrape, and blade smash.
 -- Single player calls these directly. A multiplayer client sends the same commands.
 
 require "CrawlerDozer/CrawlerDozerConfig"
@@ -12,7 +12,7 @@ local pushes = {}
 local pendingLoot = {}
 local missingBlade = false
 
--- Vanilla hand-pickup ground-cover stone CustomNames.
+-- Hand-pickup and small pickaxe ground-cover CustomNames (may live on boulders_* / crafting_ore_*).
 local SMALL_STONE_NAMES = {
 	Stone = true,
 	Stone2 = true,
@@ -23,33 +23,29 @@ local SMALL_STONE_NAMES = {
 	LargeStoneTwigs = true,
 	Limestone = true,
 	["4Stones"] = true,
+	FlintBoulder = true,
+	LimestoneBoulder = true,
 }
 
 local function playerIsDriver(player, vehicle)
 	return player and vehicle and CrawlerDozer.isDozer(vehicle) and vehicle:getDriver() == player
 end
 
-function CrawlerDozer.Server.setBlade(player, vehicleId, heightOrDown)
+function CrawlerDozer.Server.setBlade(player, vehicleId, height)
 	local vehicle = getVehicleById(vehicleId)
 	if not playerIsDriver(player, vehicle) then
 		return
 	end
-	local height = CrawlerDozer.normalizeBladeHeight(heightOrDown)
-	if not height then
-		if heightOrDown == true then
-			height = CrawlerDozer.BLADE_HEIGHT_DIG
-		else
-			height = CrawlerDozer.BLADE_HEIGHT_UP
-		end
-	end
-	CrawlerDozer.setBladeHeight(vehicle, height)
+	local nextHeight = CrawlerDozer.normalizeBladeHeight(height) or CrawlerDozer.BLADE_HEIGHT_UP
+	CrawlerDozer.setBladeHeight(vehicle, nextHeight)
 	if isServer() and vehicle.transmitModData then
 		vehicle:transmitModData()
 	end
-	if height ~= CrawlerDozer.BLADE_HEIGHT_DIG then
+	if nextHeight ~= CrawlerDozer.BLADE_HEIGHT_DIG then
 		pushes[vehicleId] = nil
 	end
 end
+
 
 local function findTree(sq)
 	if not sq then
@@ -241,6 +237,10 @@ local function isScrapableClutter(obj, floor)
 	if instanceof(obj, "IsoTree") then
 		return false
 	end
+	-- Small stones/flint on boulder sheets before the large-ore skip.
+	if isSmallStone(obj) then
+		return true
+	end
 	if obj.isOres and obj:isOres() then
 		return false
 	end
@@ -248,9 +248,6 @@ local function isScrapableClutter(obj, floor)
 		return true
 	end
 	if obj.isGrassLike and obj:isGrassLike() then
-		return true
-	end
-	if isSmallStone(obj) then
 		return true
 	end
 	local sprite = obj:getSprite()
@@ -321,6 +318,342 @@ function CrawlerDozer.Server.scrapeDirt(player, args)
 	end
 end
 
+-- Wood / Metal (chain-link + solid) / Barbwire / Sandbag / Other (railings).
+-- Short wrought iron: FenceTypeLow MetalGate only.
+-- Tall MetalGate high (military / unvaultable pole fences) and RoadBlock stay.
+local SMASHABLE_FENCE_TYPES = {
+	Wood = true,
+	Metal = true,
+	Barbwire = true,
+	Sandbag = true,
+	Other = true,
+}
+local SMASHABLE_FENCE_LOW_ONLY = {
+	MetalGate = true,
+}
+
+local function fenceProps(obj)
+	if not obj then
+		return nil
+	end
+	local props = obj:getProperties()
+	if props and (props:get("FenceTypeLow") or props:get("FenceTypeHigh")) then
+		return props
+	end
+	local sprite = obj:getSprite()
+	return sprite and sprite:getProperties() or props
+end
+
+local function fenceTypeAllowed(obj)
+	local props = fenceProps(obj)
+	if not props then
+		return false
+	end
+	local low = props:get("FenceTypeLow")
+	if low and (SMASHABLE_FENCE_TYPES[low] or SMASHABLE_FENCE_LOW_ONLY[low]) then
+		return true
+	end
+	local high = props:get("FenceTypeHigh")
+	return high and SMASHABLE_FENCE_TYPES[high] == true
+end
+
+-- Baby wire / farm wire and lone posts: often MetalWire with no BrokenFences map,
+-- or CustomName Fence Post without FenceType*.
+local function isSmashableWireOrPost(obj)
+	if fenceTypeAllowed(obj) then
+		return true
+	end
+	local props = obj and obj:getProperties()
+	if not props then
+		local sprite = obj and obj:getSprite()
+		props = sprite and sprite:getProperties() or nil
+	end
+	if not props then
+		return false
+	end
+	if props:has("CustomName") and props:get("CustomName") == "Fence Post" then
+		return true
+	end
+	local mat = props:get("Material")
+	local mat2 = props:get("Material2")
+	return mat == "MetalWire" or mat2 == "MetalWire"
+end
+
+local function breakDirForFence(obj, vehicle)
+	local props = fenceProps(obj)
+	if props and props:has(IsoFlagType.collideN) then
+		if vehicle:getY() >= obj:getY() then
+			return IsoDirections.N
+		end
+		return IsoDirections.S
+	end
+	if vehicle:getX() >= obj:getX() then
+		return IsoDirections.W
+	end
+	return IsoDirections.E
+end
+
+-- Rolling scrape speed, or jammed at 0 with forward gas held (fences and props).
+local function bladeSmashMoving(vehicle)
+	local speed = CrawlerDozer.forwardKmh(vehicle)
+	if speed >= CrawlerDozer.SCRAPE_MIN_SPEED then
+		return true
+	end
+	return speed >= 0 and CrawlerDozer.forwardPushing(vehicle)
+end
+
+local function smashFenceObject(obj, vehicle)
+	if not obj or not vehicle or not isSmashableWireOrPost(obj) then
+		return
+	end
+	local bent = BentFences.getInstance()
+	local broken = BrokenFences.getInstance()
+	local bendable = bent:isBendableFence(obj)
+	local breakable = broken:isBreakableObject(obj)
+	local dir = breakDirForFence(obj, vehicle)
+	if bendable then
+		-- ThumpData.bendStage is not exposed to Lua; isBentObject means already bent.
+		if bent:isBentObject(obj) then
+			bent:smashFence(obj, dir)
+		else
+			bent:bendFence(obj, dir)
+		end
+		return
+	end
+	if breakable then
+		broken:destroyFence(obj, dir)
+		return
+	end
+	if instanceof(obj, "IsoThumpable") then
+		obj:destroy()
+		return
+	end
+	-- Barbwire / MetalWire / posts: HitByCar tiles with no BrokenFences debris map.
+	local sq = obj:getSquare()
+	if not sq then
+		return
+	end
+	BrokenFences.getInstance():addItems(obj, sq)
+	getSoundManager():PlayWorldSound("BreakObject", sq, 1.0, 20, 1.0, true)
+	sq:transmitRemoveItemFromSquare(obj)
+end
+
+-- World props smashed by removing the tile (no BrokenFences map).
+-- Hydrant: CustomName Standpipe. Picnic: CustomName Picknic Table, or
+-- camping CustomName Table + GroupName Picknic. Road sawhorse: CustomName
+-- Block + GroupName Road (construction_01_8 / _9).
+local function objectProps(obj)
+	if not obj then
+		return nil
+	end
+	local props = obj:getProperties()
+	if props then
+		return props
+	end
+	local sprite = obj:getSprite()
+	return sprite and sprite:getProperties() or nil
+end
+
+local function isRoadBlockProp(obj)
+	local props = objectProps(obj)
+	if not props then
+		return false
+	end
+	local custom = props:has("CustomName") and props:get("CustomName") or nil
+	local group = props:has("GroupName") and props:get("GroupName") or nil
+	return custom == "Block" and group == "Road"
+end
+
+local function isSmashableProp(obj)
+	local props = objectProps(obj)
+	if not props then
+		local sprite = obj and obj:getSprite()
+		local name = sprite and sprite:getName() or nil
+		return name == "street_decoration_01_12"
+			or name == "construction_01_8"
+			or name == "construction_01_9"
+	end
+	local custom = props:has("CustomName") and props:get("CustomName") or nil
+	if custom == "Standpipe" or custom == "Picknic Table" then
+		return true
+	end
+	if custom == "Table" and props:has("GroupName") and props:get("GroupName") == "Picknic" then
+		return true
+	end
+	if isRoadBlockProp(obj) then
+		return true
+	end
+	local sprite = obj:getSprite()
+	local name = sprite and sprite:getName() or nil
+	return name == "street_decoration_01_12"
+		or name == "construction_01_8"
+		or name == "construction_01_9"
+end
+
+local function bladeNearProp(bladeX, bladeY, obj)
+	if bladeX == nil or bladeY == nil or not obj then
+		return false
+	end
+	local sq = obj:getSquare()
+	if not sq then
+		return false
+	end
+	local h = CrawlerDozer.FENCE_CONTACT_HALF
+	local dx = bladeX - (sq:getX() + 0.5)
+	local dy = bladeY - (sq:getY() + 0.5)
+	return (dx * dx + dy * dy) <= (h * h)
+end
+
+-- Multi-tile furniture (picnic tables): gather every SpriteGrid piece so scrap
+-- scales with the whole object, not one tile.
+local function collectSpriteGridObjects(obj)
+	local members = { obj }
+	local sprite = obj and obj:getSprite()
+	local grid = sprite and sprite:getSpriteGrid() or nil
+	local sq = obj and obj:getSquare()
+	if not grid or not sq then
+		return members
+	end
+	local gx = grid:getSpriteGridPosX(sprite)
+	local gy = grid:getSpriteGridPosY(sprite)
+	if gx < 0 or gy < 0 then
+		return members
+	end
+	local cell = getCell()
+	if not cell then
+		return members
+	end
+	local anchorX = sq:getX() - gx
+	local anchorY = sq:getY() - gy
+	local z = sq:getZ()
+	members = {}
+	local seen = {}
+	for x = 0, grid:getWidth() - 1 do
+		for y = 0, grid:getHeight() - 1 do
+			local gspr = grid:getSprite(x, y)
+			local gsq = cell:getGridSquare(anchorX + x, anchorY + y, z)
+			if gspr and gsq then
+				local want = gspr:getName()
+				local objs = gsq:getObjects()
+				for i = 0, objs:size() - 1 do
+					local o = objs:get(i)
+					local os = o:getSprite()
+					local name = os and os:getName() or nil
+					if name == want and not seen[o] then
+						seen[o] = true
+						members[#members + 1] = o
+						break
+					end
+				end
+			end
+		end
+	end
+	if #members == 0 then
+		return { obj }
+	end
+	return members
+end
+
+local function isPicnicTableProp(obj)
+	local props = objectProps(obj)
+	if not props then
+		return false
+	end
+	local custom = props:has("CustomName") and props:get("CustomName") or nil
+	if custom == "Picknic Table" then
+		return true
+	end
+	return custom == "Table" and props:has("GroupName") and props:get("GroupName") == "Picknic"
+end
+
+local function smashPropObject(obj)
+	local hitSq = obj and obj:getSquare()
+	if not hitSq then
+		return
+	end
+	local picnic = isPicnicTableProp(obj)
+	local members = collectSpriteGridObjects(obj)
+	local broken = BrokenFences.getInstance()
+	for i = 1, #members do
+		local piece = members[i]
+		local sq = piece:getSquare()
+		if sq then
+			if piece.dumpContentsInSquare then
+				piece:dumpContentsInSquare()
+			end
+			-- Material scrap once per tile (table is multi-sprite).
+			broken:addItems(piece, sq)
+			sq:transmitRemoveItemFromSquare(piece)
+		end
+	end
+	-- Picnic tables are heavy; addItems alone is fence-scale. Pad wood at the hit square.
+	if picnic then
+		local n = math.max(4, #members * 2)
+		for _ = 1, n do
+			hitSq:AddWorldInventoryItem("Base.UnusableWood", ZombRandFloat(0.1, 0.9), ZombRandFloat(0.1, 0.9), 0)
+		end
+		if ZombRand(2) == 0 then
+			hitSq:AddWorldInventoryItem("Base.Nails", ZombRandFloat(0.1, 0.9), ZombRandFloat(0.1, 0.9), 0)
+		end
+	end
+	getSoundManager():PlayWorldSound("BreakObject", hitSq, 1.0, 20, 1.0, true)
+end
+
+function CrawlerDozer.Server.smashSquare(sq, vehicle, bladeX, bladeY)
+	if not sq or not vehicle then
+		return
+	end
+	local objs = sq:getObjects()
+	local smash = {}
+	local props = {}
+	for i = 0, objs:size() - 1 do
+		local obj = objs:get(i)
+		if isSmashableWireOrPost(obj)
+			and CrawlerDozer.bladeNearFenceEdge(bladeX, bladeY, obj, CrawlerDozer.FENCE_CONTACT_HALF)
+		then
+			smash[#smash + 1] = obj
+		elseif isSmashableProp(obj) and bladeNearProp(bladeX, bladeY, obj) then
+			props[#props + 1] = obj
+		end
+	end
+	for i = 1, #smash do
+		smashFenceObject(smash[i], vehicle)
+	end
+	for i = 1, #props do
+		smashPropObject(props[i])
+	end
+end
+
+function CrawlerDozer.Server.smashBlade(player, args)
+	local vehicle = getVehicleById(args.vehicle)
+	if not playerIsDriver(player, vehicle) then
+		return
+	end
+	if not CrawlerDozer.bladePlowReady(vehicle) then
+		return
+	end
+	if not bladeSmashMoving(vehicle) then
+		return
+	end
+	local cell = getCell()
+	if not cell or not args.squares then
+		return
+	end
+	local bladeX, bladeY = args.bladeX, args.bladeY
+	if bladeX == nil or bladeY == nil then
+		local tip = vehicle:getAttachmentWorldPos("blade", bladeScratch)
+		if not tip then
+			return
+		end
+		bladeX, bladeY = tip:x(), tip:y()
+	end
+	for i = 1, #args.squares do
+		local spot = args.squares[i]
+		local sq = cell:getGridSquare(spot.x, spot.y, spot.z)
+		CrawlerDozer.Server.smashSquare(sq, vehicle, bladeX, bladeY)
+	end
+end
+
 local function dropDueLoot()
 	if #pendingLoot == 0 then
 		return
@@ -352,11 +685,7 @@ Events.OnClientCommand.Add(function(module, command, player, args)
 		return
 	end
 	if command == "setBlade" then
-		local height = args.bladeHeight
-		if height == nil then
-			height = args.bladeDown
-		end
-		CrawlerDozer.Server.setBlade(player, args.vehicle, height)
+		CrawlerDozer.Server.setBlade(player, args.vehicle, args.bladeHeight)
 	elseif command == "pushTree" then
 		CrawlerDozer.Server.pushTree(player, args)
 	elseif command == "knockTree" then
@@ -365,6 +694,8 @@ Events.OnClientCommand.Add(function(module, command, player, args)
 		CrawlerDozer.Server.cancelPush(player, args)
 	elseif command == "scrapeDirt" then
 		CrawlerDozer.Server.scrapeDirt(player, args)
+	elseif command == "smashBlade" then
+		CrawlerDozer.Server.smashBlade(player, args)
 	end
 end)
 

@@ -25,6 +25,13 @@ fi
 echo -e "${YELLOW}Copying mod to Zomboid/mods...${NC}"
 cp -rf "$SRC" "$(dirname "$TARGET_DIR")/"
 
+# Overlay local MCP probe hooks (EnterDebug, etc.) — not part of Contents/Workshop.
+DEV_LUA="$PROJECT_ROOT/dev/media/lua"
+if [ -d "$DEV_LUA" ]; then
+    echo -e "${YELLOW}Overlaying dev MCP hooks...${NC}"
+    cp -R "$DEV_LUA/." "$TARGET_DIR/42.20/media/lua/"
+fi
+
 echo -e "${GREEN}✓ Mod copied to $TARGET_DIR${NC}"
 echo ""
 echo -e "${GREEN}Done!${NC}"

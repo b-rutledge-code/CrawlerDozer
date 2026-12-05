@@ -147,7 +147,6 @@ end
 function CrawlerDozer.Fx.start(spriteName, x, y, z, dirX, dirY)
 	local sprite = spriteName and getSprite(spriteName)
 	if not sprite then
-		print("[CrawlerDozer] fx skip: no sprite " .. tostring(spriteName))
 		return
 	end
 	local tex = sprite:getTextureForCurrentFrame(IsoDirections.N)
@@ -155,7 +154,6 @@ function CrawlerDozer.Fx.start(spriteName, x, y, z, dirX, dirY)
 		tex = sprite:getTextureForFrame(0, IsoDirections.N)
 	end
 	if not tex then
-		print("[CrawlerDozer] fx skip: no texture " .. tostring(spriteName))
 		return
 	end
 
@@ -177,10 +175,6 @@ function CrawlerDozer.Fx.start(spriteName, x, y, z, dirX, dirY)
 	end
 
 	ensureOverlay()
-	print(string.format(
-		"[CrawlerDozer] fx start tile=%d,%d,%d tex=%dx%d sprite=%s",
-		x, y, z, tex:getWidth(), tex:getHeight(), tostring(spriteName)
-	))
 
 	table.insert(active, {
 		tex = tex,
@@ -193,26 +187,3 @@ function CrawlerDozer.Fx.start(spriteName, x, y, z, dirX, dirY)
 		startMs = getTimestampMs(),
 	})
 end
-
-local function registerFxTestHook()
-	if not PzDevMcpHooks or not PzDevMcpHooks.register then
-		return
-	end
-	PzDevMcpHooks.register("CrawlerDozer.fx_test", function(_payload)
-		local player = getPlayer()
-		if not player then
-			return { ok = false, error = "no player" }
-		end
-		local x = math.floor(player:getX())
-		local y = math.floor(player:getY())
-		local z = math.floor(player:getZ())
-		CrawlerDozer.Fx.start("e_americanlindenJUMBO_1_0", x, y, z, 1, 0)
-		return { ok = true, x = x, y = y, z = z, active = #active }
-	end)
-end
-
-if not CrawlerDozer._fallingTreeFxBound then
-	CrawlerDozer._fallingTreeFxBound = true
-	Events.OnGameStart.Add(registerFxTestHook)
-end
-registerFxTestHook()

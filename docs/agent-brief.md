@@ -2,7 +2,7 @@
 
 ## What It Does
 
-Adds a Caterpillar **D4H LGP** forestry OROPS with Cat 54 winch crawler dozer (`Base.CrawlerDozer`) that the player can spawn, enter, and drive on B42.20. Slow, high-mass, tank-like handling. Admin/debug spawn only in v1. Blade push knocks trees; belts animate with speed; rear winch recovers vehicles out to 15 tiles via the `V` radial. Custom diesel / track / blade / scrape / winch / tree-push audio.
+Adds a Caterpillar **D4H LGP** forestry OROPS with Cat 54 winch crawler dozer (`Base.CrawlerDozer`) that the player can spawn, enter, and drive on B42.20. Slow, high-mass, thirsty (5× fuel), tank-like handling. Admin/debug spawn only in v1. Dig blade pushes trees, scrapes dirt/small rocks, and (Ground/Dig) smashes allowlisted fences; belts animate with speed; living/corpse plow + under-hull crush + left-cab dwell meter; rear winch recovers vehicles, self-recovers to size-4+ trees / ore boulders, and rips metal security screens (smash glass first) out to 15 tiles via the `V` radial. Custom diesel / track / blade / scrape / winch / tree-push audio.
 
 ## Build Support
 
@@ -22,16 +22,21 @@ Adds a Caterpillar **D4H LGP** forestry OROPS with Cat 54 winch crawler dozer (`
 - **Textures:** `media/textures/Vehicles/vehicle_crawlerdozer_{shell,mask,lights,wheel}.png`
 - **Track driver:** `media/lua/client/CrawlerDozer/TrackAnim.lua` (per-side bands from `trackRatesKmh`)
 - **Blade hinge:** `media/lua/client/CrawlerDozer/BladeAnim.lua` + `BladeControl.lua` — Up/Ground/Dig via DumpTruckBed sticky pool (`Blade01`–`Blade32` claimed at first seen; `PoseUp`/`Default`/`PoseDig` rest overflow); mesh `vehicle_CrawlerDozer_Blade.fbx`
+- **Dig drag:** `media/lua/client/CrawlerDozer/BladeDrag.lua` + `DozerImpulse.lua` — Dig closed-loop crawl clamp near 1.0 km/h; shared impulse slot with steer assist / winch
+- **Tree push / dirt scrape / blade smash:** `media/lua/client/CrawlerDozer/TreeKnocker.lua` + `media/lua/server/CrawlerDozer/TreeKnockerServer.lua` — Dig trunk push→knock; Dig forward scrape (bushes/plants/small rocks → dirt floor); Ground/Dig `smashBlade` for allowlisted fences and street props on the blade ± 1 strip (~200 ms); tip FX in `FallingTreeFx.lua`
 - **Steer assist:** `media/lua/client/CrawlerDozer/SteerAssist.lua` — low-speed yaw via `addImpulse`
 - **Grounded crush:** `media/lua/client/CrawlerDozer/ZombieCrush.lua` + `media/lua/server/CrawlerDozer/ZombieCrushServer.lua` — prone + ragdoll settle under the hull; `corpseSize` on corpses
 - **Blade living plow:** `media/lua/client/CrawlerDozer/BladePush.lua` + `media/lua/server/CrawlerDozer/BladePushServer.lua` — Ground/Dig local-space blade-face projection for living zombies; shared `getNearbyZombies` with crush/dwell
 - **Blade corpse plow:** same `BladePush` / `BladePushServer` path — forward Ground/Dig `IsoDeadBody` face push (no lateral spill) with soft square transfer + `invalidateRenderChunkLevel` 130/66 (`computeBladeCorpsePushTarget` / `applyBladeCorpsePush`; never `removeCorpse`/`addCorpse`)
-- **Cab dwell meter:** `media/lua/client/CrawlerDozer/CabDwell.lua` + `media/lua/server/CrawlerDozer/CabDwellServer.lua` + shared `CabDwell.lua` — upright zeds at left-side `SeatFrontLeft` fill pressure; breach clears `DoorFrontLeft` inventory item for vanilla left-side seated bites; raise blade + >3 km/h clears
-- **Recovery winch:** `media/lua/client/CrawlerDozer/WinchControl.lua` + `media/lua/server/CrawlerDozer/WinchServer.lua` — Cat 54 mesh + `attachment winchfairlead` / drawbar `trailer`; 15-tile grab→hook→reel via `V` radial; constants in `CrawlerDozerConfig.lua`
+- **Cab dwell meter:** `media/lua/client/CrawlerDozer/CabDwell.lua` + `media/lua/server/CrawlerDozer/CabDwellServer.lua` + shared `CabDwell.lua` — upright zeds at left-side `SeatFrontLeft` fill pressure; breach clears `DoorFrontLeft` inventory item for vanilla left-side seated bites and spikes driver panic/`HeartBeat`; raise blade + >3 km/h clears
+- **Open cab enter:** `media/lua/client/CrawlerDozer/OpenCabEnter.lua` — left-step boarding; door stays closed/unlocked
+- **Operator HUD:** `media/lua/client/CrawlerDozer/OperatorDashboard.lua` + `docs/operator-hud.md` — vanilla-faithful dozer dash (RPM / fuel / MPH, blade well, hooked winch REEL rocker); textures via `scripts/build_hud_textures.py`
+- **Recovery winch:** `media/lua/client/CrawlerDozer/WinchControl.lua` + `media/lua/server/CrawlerDozer/WinchServer.lua` — Cat 54 mesh + `attachment winchfairlead` / drawbar `trailer`; 15-tile grab→hook→reel via `V` radial (vehicles + size-4+ trees / ore boulders + MetalBars security screens: smash glass → hook → taut rip); constants in `CrawlerDozerConfig.lua`
 - **Winch mesh:** `docs/fairlead-redesign.md` — open yellow case, compact fairlead + 4-roller throat (Allied Fig 4/5 / D4H TSK)
 - **Audio:** `media/scripts/sounds_crawlerdozer.txt` + `media/lua/client/CrawlerDozer/CrawlerDozerSound.lua` — zoom × Vehicle Engine Volume gain; diesel loop (RPM pitch), track rumble, dirt scrape, blade hydraulics, winch reel; tree push hooks in `TreeKnocker.lua`. Masters in `audio/`; rebuild with `python3 scripts/build_audio.py` → `media/sound/*.ogg`
-- **Track init:** `media/lua/server/Vehicles/CrawlerDozerVehicles.lua` — `CrawlerDozer.Init.Track`
-- **Deploy:** `./scripts/deploy.sh` → `~/Zomboid/mods/CrawlerDozer/`
+- **Vehicle parts:** `media/lua/server/Vehicles/CrawlerDozerVehicles.lua` — `Init.Track`, open-cab `Door` create/init (dwell restore), `Update.GasTank` at `FUEL_CONSUMPTION_MUL` 5×
+- **Deploy:** `./scripts/deploy.sh` → `~/Zomboid/mods/CrawlerDozer/` (overlays `dev/media/lua/` MCP hooks for local; Contents/Workshop tree has no EnterDebug)
+
 
 ## Track animation
 
@@ -40,7 +45,7 @@ Adds a Caterpillar **D4H LGP** forestry OROPS with Cat 54 winch crawler dozer (`
 - **Parts:** `TrackLeft` / `TrackRight`, `category = nodisplay`, `model Default` → those meshes (`static = FALSE`); `Init.Track` shows them; `TrackAnim` drives bands.
 - **Bands (km/h → anim id):** per side from `trackRatesKmh` (speed ± steering). `|v|<0.3` Static; 0.3–1.5 / 1.5–3 / 3–4.5 / 4.5–6 / >6 → Fwd1–5 or Rev1–5. Fwd* use `reverse = TRUE`. Rates `0.5 / 0.75 / 1.25 / 1.75 / 2.5`.
 - **Handling knobs:** `steeringClamp = 0.40`, `wheelFriction = 1.9`, `brakingForce = 180`; yaw assist constants in `CrawlerDozerConfig.lua`.
-- **Physics freeze:** `docs/recovery-plan.md` — do not change `model.offset.y` / `mass` / wheel Y for track work.
+- **Physics baseline:** `docs/recovery-plan.md` — frozen `model.offset.y` / `mass` / wheel Y while iterating tracks.
 
 ## References
 

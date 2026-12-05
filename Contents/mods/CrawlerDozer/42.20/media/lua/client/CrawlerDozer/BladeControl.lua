@@ -46,7 +46,14 @@ local function applyBlade(vehicle, height)
 	end
 end
 
-local function onKeyPressed(key)
+function CrawlerDozer.cycleBladeHeight(vehicle)
+	if not CrawlerDozer.isDozer(vehicle) then
+		return
+	end
+	applyBlade(vehicle, CrawlerDozer.nextBladeHeight(CrawlerDozer.bladeHeight(vehicle)))
+end
+
+function CrawlerDozer.onBladeKeyPressed(key)
 	if not getCore():isKey(CrawlerDozer.BLADE_KEY, key) then
 		return
 	end
@@ -58,7 +65,8 @@ local function onKeyPressed(key)
 	if not CrawlerDozer.isDozer(vehicle) or vehicle:getDriver() ~= player then
 		return
 	end
-	applyBlade(vehicle, CrawlerDozer.nextBladeHeight(CrawlerDozer.bladeHeight(vehicle)))
+	CrawlerDozer.cycleBladeHeight(vehicle)
 end
 
-Events.OnKeyPressed.Add(onKeyPressed)
+Events.OnKeyPressed.Remove(CrawlerDozer.onBladeKeyPressed)
+Events.OnKeyPressed.Add(CrawlerDozer.onBladeKeyPressed)

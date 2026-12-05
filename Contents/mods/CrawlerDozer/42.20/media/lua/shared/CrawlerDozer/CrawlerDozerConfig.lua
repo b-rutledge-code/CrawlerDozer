@@ -63,6 +63,8 @@ CrawlerDozer.PUSH_GAP_MS = 2000
 -- Active push continuity: blade stays near the locked trunk while driving forward.
 CrawlerDozer.PUSH_CONTACT_HALF = 0.85
 CrawlerDozer.PUSH_CONTACT_SERVER_HALF = 1.35
+-- Blade tip must be this close to the fence edge/center before smash (world units).
+CrawlerDozer.FENCE_CONTACT_HALF = 0.75
 CrawlerDozer.PUSH_REVERSE_KMH = -0.5
 -- Brief grace for Bullet trunk-rebound ticks where CarController momentarily brakes.
 CrawlerDozer.PUSH_GAS_GRACE_MS = 350
@@ -144,6 +146,8 @@ CrawlerDozer.DWELL_CLIMB_INTERVAL_MS = 2800
 CrawlerDozer.DWELL_CLIMB_SOUND = "CrawlerDozerClimbOn"
 CrawlerDozer.DWELL_THUMP_SOUND = "ZombieThumpVehicle"
 CrawlerDozer.DWELL_PRESSURE_SYNC_MS = 1000
+-- One-shot on breach enter: IncreasePanic(N) → vanilla HeartBeat volume = panic/100.
+CrawlerDozer.DWELL_BREACH_PANIC = 20
 
 -- Cat 54 recovery winch (15-tile cable, V radial only).
 CrawlerDozer.WINCH_ATTACHMENT = "winchfairlead"
@@ -190,6 +194,40 @@ CrawlerDozer.WINCH_HOOK_DIST = 3.5
 CrawlerDozer.WINCH_STATE_STOWED = "stowed"
 CrawlerDozer.WINCH_STATE_CARRYING = "carrying"
 CrawlerDozer.WINCH_STATE_HOOKED = "hooked"
+-- Self-recovery world anchors: size 4+ trees and ore boulders (isOres).
+CrawlerDozer.WINCH_TREE_MIN_SIZE = 4
+CrawlerDozer.WINCH_TREE_Z_OFFSET = 0.30
+CrawlerDozer.WINCH_BOULDER_Z_OFFSET = 0.20
+CrawlerDozer.WINCH_TREE_CLEARANCE = 1.0
+CrawlerDozer.WINCH_TREE_FINISH_MARGIN = 0.75
+CrawlerDozer.WINCH_TREE_MIN_CABLE = 0.3
+CrawlerDozer.WINCH_SELF_PULL_SPEED = 1.35
+CrawlerDozer.WINCH_SELF_REEL_SPEED = 0.95
+CrawlerDozer.WINCH_SELF_PULL_GAIN = 55.0
+CrawlerDozer.WINCH_SELF_PULL_MAX = 48.0
+-- Self-reel: yaw rear toward the anchor until aligned, then center haul.
+-- Haul + align pivot both use applyImpulseGeneric (*30 Bullet). Mild post-align yaw uses DozerImpulse.
+CrawlerDozer.WINCH_SELF_BREAKAWAY = 100.0
+CrawlerDozer.WINCH_SELF_GENERIC_CRAWL = 3.2
+CrawlerDozer.WINCH_SELF_YAW_FORCE = 6.0
+CrawlerDozer.WINCH_SELF_FINISH_DAMP = 14.0
+CrawlerDozer.WINCH_SELF_YAW_LEVER = 0.30
+-- Rear-face align: -forward·(fair→anchor) must reach this before haul (1 = rear on cable).
+CrawlerDozer.WINCH_SELF_ALIGN_DOT = 0.95
+-- Also require cable nearly on the centerline before haul (lat = |forward×u|).
+CrawlerDozer.WINCH_SELF_ALIGN_LAT = 0.18
+-- Align pivot couple: mass mul on each nose/tail applyImpulseGeneric (scales with misalign).
+CrawlerDozer.WINCH_SELF_ALIGN_YAW = 40.0
+-- Nose/tail lever for the align couple (tiles from center along forward).
+CrawlerDozer.WINCH_SELF_ALIGN_LEVER = 0.85
+-- Soften align once lateral slide (tiles/s) is already building.
+CrawlerDozer.WINCH_SELF_ALIGN_LAT_SOFT = 0.35
+CrawlerDozer.WINCH_SELF_ALIGN_LAT_CUT = 1.4
+CrawlerDozer.WINCH_TREE_SHUDDER_MS = 900
+CrawlerDozer.WINCH_TREE_CHECK_MS = 1000
+-- Security-screen rip targets (MetalBars + makeWindowInvincible): smash glass, then reel grate off.
+CrawlerDozer.WINCH_SCREEN_Z_OFFSET = 0.55
+CrawlerDozer.WINCH_SCREEN_RIP_SEC = 2.5
 
 -- Custom vehicle audio (file clips + Lua gain/pitch).
 CrawlerDozer.SOUND_ENGINE_LOOP = "CrawlerDozerEngineLoop"
@@ -254,7 +292,7 @@ function CrawlerDozer.normalizeBladeHeight(height)
 	return nil
 end
 
--- Authority pose. Missing bladeHeight + legacy bladeDown == true → dig.
+-- Authority pose: modData.bladeHeight = up | ground | dig.
 function CrawlerDozer.bladeHeight(vehicle)
 	local data = vehicle and vehicle:getModData()
 	if not data then
@@ -263,9 +301,6 @@ function CrawlerDozer.bladeHeight(vehicle)
 	local height = CrawlerDozer.normalizeBladeHeight(data.bladeHeight)
 	if height then
 		return height
-	end
-	if data.bladeDown == true then
-		return CrawlerDozer.BLADE_HEIGHT_DIG
 	end
 	return CrawlerDozer.BLADE_HEIGHT_UP
 end
@@ -277,7 +312,7 @@ function CrawlerDozer.setBladeHeight(vehicle, height)
 	local nextHeight = CrawlerDozer.normalizeBladeHeight(height) or CrawlerDozer.BLADE_HEIGHT_UP
 	local data = vehicle:getModData()
 	data.bladeHeight = nextHeight
-	data.bladeDown = nextHeight ~= CrawlerDozer.BLADE_HEIGHT_UP
+	data.bladeDown = nil
 end
 
 function CrawlerDozer.nextBladeHeight(height)
@@ -295,17 +330,8 @@ function CrawlerDozer.bladeUp(vehicle)
 	return CrawlerDozer.bladeHeight(vehicle) == CrawlerDozer.BLADE_HEIGHT_UP
 end
 
-function CrawlerDozer.bladeGround(vehicle)
-	return CrawlerDozer.bladeHeight(vehicle) == CrawlerDozer.BLADE_HEIGHT_GROUND
-end
-
 function CrawlerDozer.bladeDig(vehicle)
 	return CrawlerDozer.bladeHeight(vehicle) == CrawlerDozer.BLADE_HEIGHT_DIG
-end
-
--- Legacy alias: ground or dig (blade engaged below travel pose).
-function CrawlerDozer.bladeDown(vehicle)
-	return not CrawlerDozer.bladeUp(vehicle)
 end
 
 -- Scraping / tree push wait until the mesh has finished digging.
@@ -318,10 +344,6 @@ function CrawlerDozer.bladeFullyDig(vehicle)
 		angle = CrawlerDozer.BladeAnim.getAngle(vehicle) or CrawlerDozer.BLADE_ANGLE_DIG
 	end
 	return math.abs(angle - CrawlerDozer.BLADE_ANGLE_DIG) < 0.5
-end
-
-function CrawlerDozer.bladeFullyDown(vehicle)
-	return CrawlerDozer.bladeFullyDig(vehicle)
 end
 
 -- Ground or Dig mesh has reached / passed the Ground hinge angle.
@@ -453,6 +475,62 @@ function CrawlerDozer.bladeNearTrunk(blade, x, y, half)
 	end
 	local h = half or CrawlerDozer.PUSH_CONTACT_HALF
 	return math.abs(blade:x() - (x + 0.5)) <= h and math.abs(blade:y() - (y + 0.5)) <= h
+end
+
+local function clampFence(v, a, b)
+	if v < a then
+		return a
+	end
+	if v > b then
+		return b
+	end
+	return v
+end
+
+-- True when (bladeX, bladeY) is within half of the fence edge and/or tile center.
+-- Edge-only was too strict for wire: posts (center) smashed while the wire edge
+-- stayed out of range when the blade sat inside the fence tile.
+function CrawlerDozer.bladeNearFenceEdge(bladeX, bladeY, obj, half)
+	if bladeX == nil or bladeY == nil or not obj then
+		return false
+	end
+	local sq = obj:getSquare()
+	if not sq then
+		return false
+	end
+	local props = obj:getProperties()
+	local sprite = obj:getSprite()
+	local spriteProps = sprite and sprite:getProperties() or nil
+	if not props then
+		props = spriteProps
+	end
+	if not props then
+		return false
+	end
+	local function hasFlag(flag)
+		return props:has(flag) or (spriteProps and spriteProps:has(flag))
+	end
+	local h = half or CrawlerDozer.FENCE_CONTACT_HALF
+	local limit = h * h
+	local sx, sy = sq:getX(), sq:getY()
+	local best = limit + 1
+	local function consider(px, py)
+		local dx = bladeX - px
+		local dy = bladeY - py
+		local d = dx * dx + dy * dy
+		if d < best then
+			best = d
+		end
+	end
+	if hasFlag(IsoFlagType.collideN) or hasFlag(IsoFlagType.HoppableN) then
+		consider(clampFence(bladeX, sx, sx + 1), sy)
+	end
+	if hasFlag(IsoFlagType.collideW) or hasFlag(IsoFlagType.HoppableW) then
+		consider(sx, clampFence(bladeY, sy, sy + 1))
+	end
+	-- Always allow tile-center contact so wire panels match post smash range.
+	consider(sx + 0.5, sy + 0.5)
+	return best <= limit
 end
 
 -- Hold time before knock. Size 1 = 1s, size 4 = 2s, size 8 = 4s.
@@ -1165,6 +1243,591 @@ function CrawlerDozer.clearWinchState(vehicle)
 	w.carrierId = nil
 	w.targetVehicleId = nil
 	w.targetAttachment = nil
+	w.targetAnchor = nil
 	w.cableLength = nil
 	w.reeling = false
+	-- w.engineCut is left for saved-cut restore; only an engine-power restore clears it.
+end
+
+local winchHullLocalScratch = Vector3f.new()
+
+function CrawlerDozer.winchOreBoulderOnSquare(sq)
+	if not sq or not sq.getObjects then
+		return nil
+	end
+	local objs = sq:getObjects()
+	for i = 0, objs:size() - 1 do
+		local obj = objs:get(i)
+		if obj and obj.isOres and obj:isOres() then
+			return obj
+		end
+	end
+	return nil
+end
+
+local function winchObjProps(obj)
+	if not obj then
+		return nil
+	end
+	local sprite = obj.getSprite and obj:getSprite() or nil
+	if sprite and sprite.getProperties then
+		local props = sprite:getProperties()
+		if props then
+			return props
+		end
+	end
+	return obj.getProperties and obj:getProperties() or nil
+end
+
+function CrawlerDozer.winchIsSecurityScreen(obj)
+	local props = winchObjProps(obj)
+	if not props then
+		return false
+	end
+	if not props:has(IsoFlagType.makeWindowInvincible) then
+		return false
+	end
+	local material = props:has("Material") and props:get("Material") or nil
+	return material == "MetalBars"
+end
+
+-- Drop vanilla MetalBars scrap yields on a square (same table / chance math as torch deconstruct).
+function CrawlerDozer.dropMetalBarsScrap(square, character)
+	if not square or not square.AddWorldInventoryItem then
+		return 0
+	end
+	local defs = ISMoveableDefinitions and ISMoveableDefinitions:getInstance() or nil
+	local scrapDef = defs and defs.getScrapDefinition and defs.getScrapDefinition("MetalBars") or nil
+	if not scrapDef then
+		return 0
+	end
+	local skillChance = 10
+	if character and scrapDef.perk and character.getPerkLevel then
+		skillChance = 10 + character:getPerkLevel(scrapDef.perk) * 10
+	end
+	if scrapDef.baseChance then
+		skillChance = skillChance + scrapDef.baseChance
+	end
+	if skillChance < 0 then
+		skillChance = 0
+	elseif skillChance > 100 then
+		skillChance = 100
+	end
+	local returnItems = scrapDef.returnItemsStatic
+	if not returnItems or #returnItems < 1 then
+		returnItems = scrapDef.returnItems
+	end
+	local added = 0
+	if returnItems then
+		for i = 1, #returnItems do
+			local v = returnItems[i]
+			local itemType = v and v.returnItem
+			local maxAmount = v and v.maxAmount or 0
+			local chancePerRoll = v and v.chancePerRoll or 0
+			if itemType and maxAmount > 0 and chancePerRoll > 0 then
+				local chance = (chancePerRoll / 100) * skillChance
+				for _ = 1, maxAmount do
+					if ZombRandFloat(0, 101) < chance then
+						local item = instanceItem(itemType)
+						if item then
+							square:AddWorldInventoryItem(item, ZombRandFloat(0.1, 0.9), ZombRandFloat(0.1, 0.9), 0)
+							added = added + 1
+						end
+					end
+				end
+			end
+		end
+	end
+	if added == 0 and scrapDef.unusableItem then
+		local rolls = ZombRand(1, 3)
+		for _ = 1, rolls do
+			square:AddWorldInventoryItem(scrapDef.unusableItem, ZombRandFloat(0.1, 0.9), ZombRandFloat(0.1, 0.9), 0)
+		end
+	end
+	return added
+end
+
+function CrawlerDozer.winchSecurityScreenOnSquare(sq)
+	if not sq or not sq.getObjects then
+		return nil
+	end
+	local objs = sq:getObjects()
+	for i = 0, objs:size() - 1 do
+		local obj = objs:get(i)
+		if CrawlerDozer.winchIsSecurityScreen(obj) then
+			return obj
+		end
+	end
+	return nil
+end
+
+function CrawlerDozer.winchScreenWindow(sq)
+	if not sq then
+		return nil
+	end
+	if sq.getWindow then
+		local window = sq:getWindow()
+		if window then
+			return window
+		end
+	end
+	if not sq.getObjects then
+		return nil
+	end
+	local objs = sq:getObjects()
+	for i = 0, objs:size() - 1 do
+		local obj = objs:get(i)
+		if obj and instanceof(obj, "IsoWindow") then
+			return obj
+		end
+	end
+	return nil
+end
+
+function CrawlerDozer.winchScreenGlassSmashed(sq)
+	local window = CrawlerDozer.winchScreenWindow(sq)
+	if not window then
+		-- No IsoWindow on the square: treat as open for hook (bars-only tiles).
+		return true
+	end
+	if window.isSmashed and window:isSmashed() then
+		return true
+	end
+	if window.isDestroyed and window:isDestroyed() then
+		return true
+	end
+	return false
+end
+
+-- Sidewalk / outdoor stand tile for a screened window (never the room interior).
+function CrawlerDozer.winchScreenExteriorSquare(sq)
+	if not sq then
+		return nil
+	end
+	local window = CrawlerDozer.winchScreenWindow(sq)
+	local screen = CrawlerDozer.winchSecurityScreenOnSquare(sq)
+	local north = nil
+	if window and window.isNorth then
+		north = window:isNorth()
+	elseif screen then
+		local props = winchObjProps(screen)
+		if props then
+			if props:has(IsoFlagType.WallNTrans) or props:has(IsoFlagType.collideN) or props:has(IsoFlagType.cutN) then
+				north = true
+			elseif props:has(IsoFlagType.WallWTrans) or props:has(IsoFlagType.collideW) or props:has(IsoFlagType.cutW) then
+				north = false
+			end
+		end
+	end
+	if north == nil then
+		return nil
+	end
+	if north then
+		return sq:getAdjacentSquare(IsoDirections.N)
+	end
+	return sq:getAdjacentSquare(IsoDirections.W)
+end
+
+-- Adj tiles that are not the exterior stand tile (exclude so walkAdj never paths inside).
+function CrawlerDozer.winchScreenInteriorWalkExclude(sq, excludeList)
+	excludeList = excludeList or {}
+	if not sq then
+		return excludeList
+	end
+	local exterior = CrawlerDozer.winchScreenExteriorSquare(sq)
+	local cell = sq.getCell and sq:getCell() or getCell()
+	if not cell then
+		return excludeList
+	end
+	local ax, ay, az = sq:getX(), sq:getY(), sq:getZ()
+	for dx = -1, 1 do
+		for dy = -1, 1 do
+			if dx ~= 0 or dy ~= 0 then
+				local adj = cell:getGridSquare(ax + dx, ay + dy, az)
+				if adj and adj ~= exterior then
+					excludeList[#excludeList + 1] = adj
+				end
+			end
+		end
+	end
+	-- Standing on the window square itself is also inside for commercial screens.
+	excludeList[#excludeList + 1] = sq
+	return excludeList
+end
+
+function CrawlerDozer.winchAnchorOnSquare(sq)
+	if not sq then
+		return nil, nil
+	end
+	local screen = CrawlerDozer.winchSecurityScreenOnSquare(sq)
+	if screen then
+		return "screen", screen
+	end
+	local tree = sq.getTree and sq:getTree() or nil
+	if tree then
+		return "tree", tree
+	end
+	local boulder = CrawlerDozer.winchOreBoulderOnSquare(sq)
+	if boulder then
+		return "boulder", boulder
+	end
+	return nil, nil
+end
+
+function CrawlerDozer.winchAnchor(w)
+	if not w or not w.targetAnchor then
+		return false, nil, nil, nil, nil, nil
+	end
+	local a = w.targetAnchor
+	local cell = getCell()
+	if not cell then
+		return false, nil, nil, nil, nil, nil
+	end
+	local sq = cell:getGridSquare(a.x, a.y, a.z)
+	if not sq then
+		return false, nil, nil, nil, nil, nil
+	end
+	local kind, obj = CrawlerDozer.winchAnchorOnSquare(sq)
+	local zOff = CrawlerDozer.WINCH_TREE_Z_OFFSET
+	if kind == "boulder" then
+		zOff = CrawlerDozer.WINCH_BOULDER_Z_OFFSET
+	elseif kind == "screen" then
+		zOff = CrawlerDozer.WINCH_SCREEN_Z_OFFSET
+	end
+	return true, kind, obj, a.x + 0.5, a.y + 0.5, a.z + zOff
+end
+
+function CrawlerDozer.findHookedDozerForAnchor(sq)
+	if not sq then
+		return nil
+	end
+	local sx, sy, sz = sq:getX(), sq:getY(), sq:getZ()
+	local cell = sq.getCell and sq:getCell() or getCell()
+	if not cell then
+		return nil
+	end
+	local vehicles = cell:getVehicles()
+	if not vehicles then
+		return nil
+	end
+	local it = vehicles:iterator()
+	while it:hasNext() do
+		local vehicle = it:next()
+		if CrawlerDozer.isDozer(vehicle) and CrawlerDozer.winchState(vehicle) == CrawlerDozer.WINCH_STATE_HOOKED then
+			local w = CrawlerDozer.winchMod(vehicle)
+			local a = w and w.targetAnchor
+			if a and a.x == sx and a.y == sy and a.z == sz then
+				return vehicle
+			end
+		end
+	end
+	return nil
+end
+
+function CrawlerDozer.winchAnchorWalkTiles(dozer, anchorSq)
+	local excludeList = {}
+	local anyInRange = false
+	if not dozer or not anchorSq then
+		return excludeList, false
+	end
+	local fair = CrawlerDozer.winchFairleadWorld(dozer, winchFairleadScratch)
+	if not fair then
+		return excludeList, false
+	end
+	local ax, ay, az = anchorSq:getX(), anchorSq:getY(), anchorSq:getZ()
+	local cell = anchorSq.getCell and anchorSq:getCell() or getCell()
+	if not cell then
+		return excludeList, false
+	end
+	for dx = -1, 1 do
+		for dy = -1, 1 do
+			if dx ~= 0 or dy ~= 0 then
+				local adj = cell:getGridSquare(ax + dx, ay + dy, az)
+				if adj then
+					local cableDist = CrawlerDozer.winchCableDist(dozer, fair, adj:getX() + 0.5, adj:getY() + 0.5)
+					if cableDist > CrawlerDozer.WINCH_MAX_DIST then
+						excludeList[#excludeList + 1] = adj
+					else
+						anyInRange = true
+					end
+				end
+			end
+		end
+	end
+	return excludeList, anyInRange
+end
+
+function CrawlerDozer.winchTreeAnchorable(dozer, tree)
+	if not dozer or not tree then
+		return false, "range"
+	end
+	local size = tree.getSize and tree:getSize() or 0
+	if size < CrawlerDozer.WINCH_TREE_MIN_SIZE then
+		return false, "small"
+	end
+	local sq = tree.getSquare and tree:getSquare() or nil
+	if not sq then
+		return false, "range"
+	end
+	local fair = CrawlerDozer.winchFairleadWorld(dozer, winchFairleadScratch)
+	if not fair then
+		return false, "range"
+	end
+	local tx, ty = sq:getX() + 0.5, sq:getY() + 0.5
+	local cableDist = CrawlerDozer.winchCableDist(dozer, fair, tx, ty)
+	if cableDist > CrawlerDozer.WINCH_MAX_DIST then
+		return false, "range"
+	end
+	local _, anyInRange = CrawlerDozer.winchAnchorWalkTiles(dozer, sq)
+	if not anyInRange then
+		return false, "range"
+	end
+	return true, nil
+end
+
+function CrawlerDozer.winchBoulderAnchorable(dozer, boulder)
+	if not dozer or not boulder then
+		return false, "range"
+	end
+	local sq = boulder.getSquare and boulder:getSquare() or nil
+	if not sq then
+		return false, "range"
+	end
+	local fair = CrawlerDozer.winchFairleadWorld(dozer, winchFairleadScratch)
+	if not fair then
+		return false, "range"
+	end
+	local tx, ty = sq:getX() + 0.5, sq:getY() + 0.5
+	local cableDist = CrawlerDozer.winchCableDist(dozer, fair, tx, ty)
+	if cableDist > CrawlerDozer.WINCH_MAX_DIST then
+		return false, "range"
+	end
+	local _, anyInRange = CrawlerDozer.winchAnchorWalkTiles(dozer, sq)
+	if not anyInRange then
+		return false, "range"
+	end
+	return true, nil
+end
+
+function CrawlerDozer.winchScreenInCableRange(dozer, screen)
+	if not dozer or not screen then
+		return false
+	end
+	local sq = screen.getSquare and screen:getSquare() or nil
+	if not sq then
+		return false
+	end
+	local fair = CrawlerDozer.winchFairleadWorld(dozer, winchFairleadScratch)
+	if not fair then
+		return false
+	end
+	local tx, ty = sq:getX() + 0.5, sq:getY() + 0.5
+	local cableDist = CrawlerDozer.winchCableDist(dozer, fair, tx, ty)
+	if cableDist > CrawlerDozer.WINCH_MAX_DIST then
+		return false
+	end
+	local _, anyInRange = CrawlerDozer.winchAnchorWalkTiles(dozer, sq)
+	return anyInRange
+end
+
+function CrawlerDozer.winchScreenAnchorable(dozer, screen)
+	if not dozer or not screen then
+		return false, "range"
+	end
+	local sq = screen.getSquare and screen:getSquare() or nil
+	if not sq then
+		return false, "range"
+	end
+	if not CrawlerDozer.winchScreenInCableRange(dozer, screen) then
+		return false, "range"
+	end
+	if not CrawlerDozer.winchScreenGlassSmashed(sq) then
+		return false, "glass"
+	end
+	return true, nil
+end
+
+function CrawlerDozer.winchAnchorable(dozer, kind, obj)
+	if kind == "tree" then
+		return CrawlerDozer.winchTreeAnchorable(dozer, obj)
+	end
+	if kind == "boulder" then
+		return CrawlerDozer.winchBoulderAnchorable(dozer, obj)
+	end
+	if kind == "screen" then
+		return CrawlerDozer.winchScreenAnchorable(dozer, obj)
+	end
+	return false, "range"
+end
+
+function CrawlerDozer.findNearestWinchAnchor(dozer, player)
+	if not dozer or not player then
+		return nil, nil, nil
+	end
+	local cell = player:getCell()
+	if not cell then
+		return nil, nil, nil
+	end
+	local pz = math.floor(player:getZ())
+	local px, py = player:getX(), player:getY()
+	local hookDist = CrawlerDozer.WINCH_HOOK_DIST
+	local bestKind, bestObj, bestD
+	local failKind, failObj, failReason, failD
+	local sawCandidate = false
+	local sawLargeOrBoulder = false
+	local sawSmallOnly = false
+	local ix0 = math.floor(px - hookDist)
+	local ix1 = math.ceil(px + hookDist)
+	local iy0 = math.floor(py - hookDist)
+	local iy1 = math.ceil(py + hookDist)
+	for x = ix0, ix1 do
+		for y = iy0, iy1 do
+			local cx, cy = x + 0.5, y + 0.5
+			local d = CrawlerDozer.winchDistXY(px, py, cx, cy)
+			if d <= hookDist then
+				local sq = cell:getGridSquare(x, y, pz)
+				if sq then
+					local kind, obj = CrawlerDozer.winchAnchorOnSquare(sq)
+					if kind and obj then
+						sawCandidate = true
+						local largeEnough = true
+						if kind == "tree" then
+							local size = obj.getSize and obj:getSize() or 0
+							if size >= CrawlerDozer.WINCH_TREE_MIN_SIZE then
+								sawLargeOrBoulder = true
+							else
+								sawSmallOnly = true
+								largeEnough = false
+							end
+						else
+							sawLargeOrBoulder = true
+						end
+						local ok, reason = CrawlerDozer.winchAnchorable(dozer, kind, obj)
+						if ok then
+							if not bestD or d < bestD then
+								bestKind, bestObj, bestD = kind, obj, d
+							end
+						elseif largeEnough and (not failD or d < failD) then
+							failKind, failObj, failReason, failD = kind, obj, reason or "range", d
+						end
+					end
+				end
+			end
+		end
+	end
+	if bestKind then
+		return bestKind, bestObj, nil
+	end
+	if not sawCandidate then
+		return nil, nil, nil
+	end
+	if failReason == "glass" and failObj then
+		return failKind, failObj, "glass"
+	end
+	if sawLargeOrBoulder then
+		return failKind, nil, failReason or "range"
+	end
+	if sawSmallOnly then
+		return "tree", nil, "small"
+	end
+	return failKind, nil, failReason or "range"
+end
+
+-- Nearest security screen in range (glass may still be intact). Used for Smash / Hook offers.
+-- maxDist defaults to hook distance; radial discovery may pass a wider search so the option
+-- appears while standing at the dozer, then walkAdj closes to hook range.
+function CrawlerDozer.findNearestWinchScreen(dozer, player, maxDist)
+	if not dozer or not player then
+		return nil, nil
+	end
+	local cell = player:getCell()
+	if not cell then
+		return nil, nil
+	end
+	local pz = math.floor(player:getZ())
+	local px, py = player:getX(), player:getY()
+	local hookDist = maxDist or CrawlerDozer.WINCH_HOOK_DIST
+	local bestObj, bestD, bestSmashed
+	local ix0 = math.floor(px - hookDist)
+	local ix1 = math.ceil(px + hookDist)
+	local iy0 = math.floor(py - hookDist)
+	local iy1 = math.ceil(py + hookDist)
+	for x = ix0, ix1 do
+		for y = iy0, iy1 do
+			local cx, cy = x + 0.5, y + 0.5
+			local d = CrawlerDozer.winchDistXY(px, py, cx, cy)
+			if d <= hookDist then
+				local sq = cell:getGridSquare(x, y, pz)
+				local screen = sq and CrawlerDozer.winchSecurityScreenOnSquare(sq) or nil
+				if screen and CrawlerDozer.winchScreenInCableRange(dozer, screen) then
+					local smashed = CrawlerDozer.winchScreenGlassSmashed(sq)
+					if not bestD or d < bestD then
+						bestObj, bestD, bestSmashed = screen, d, smashed
+					end
+				end
+			end
+		end
+	end
+	return bestObj, bestSmashed
+end
+
+function CrawlerDozer.findAnchoredNear(player)
+	if not player then
+		return nil, nil
+	end
+	local cell = player:getCell()
+	if not cell then
+		return nil, nil
+	end
+	local px, py = player:getX(), player:getY()
+	local hookDist = CrawlerDozer.WINCH_HOOK_DIST
+	local vehicles = cell:getVehicles()
+	if not vehicles then
+		return nil, nil
+	end
+	local it = vehicles:iterator()
+	while it:hasNext() do
+		local vehicle = it:next()
+		if CrawlerDozer.isDozer(vehicle) and CrawlerDozer.winchState(vehicle) == CrawlerDozer.WINCH_STATE_HOOKED then
+			local w = CrawlerDozer.winchMod(vehicle)
+			local a = w and w.targetAnchor
+			if a then
+				local d = CrawlerDozer.winchDistXY(px, py, a.x + 0.5, a.y + 0.5)
+				if d <= hookDist and math.floor(player:getZ()) == a.z then
+					local sq = cell:getGridSquare(a.x, a.y, a.z)
+					if sq then
+						return vehicle, sq
+					end
+				end
+			end
+		end
+	end
+	return nil, nil
+end
+
+function CrawlerDozer.winchHullClearance(vehicle, wx, wy)
+	if not vehicle then
+		return 999
+	end
+	local loc = vehicle:getLocalPos(wx, wy, 0, winchHullLocalScratch)
+	local lx, lz = loc:x(), loc:z()
+	local hx = CrawlerDozer.WINCH_WRAP_HX
+	local zRear = CrawlerDozer.WINCH_WRAP_Z_REAR
+	local zFront = CrawlerDozer.WINCH_WRAP_Z_FRONT
+	local dx = 0
+	if lx > hx then
+		dx = lx - hx
+	elseif lx < -hx then
+		dx = -hx - lx
+	end
+	local dz = 0
+	if lz > zFront then
+		dz = lz - zFront
+	elseif lz < zRear then
+		dz = zRear - lz
+	end
+	if dx == 0 and dz == 0 then
+		return 0
+	end
+	return math.sqrt(dx * dx + dz * dz)
 end

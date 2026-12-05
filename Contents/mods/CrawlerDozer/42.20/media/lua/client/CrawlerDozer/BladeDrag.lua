@@ -9,24 +9,17 @@ CrawlerDozer = CrawlerDozer or {}
 local forward = Vector3f.new()
 local velocity = Vector3f.new()
 
--- Last provider sample for MCP / debug probes.
-CrawlerDozer._bladeDragDebug = CrawlerDozer._bladeDragDebug or {
-	active = false,
-	speedKmh = 0,
-	vAlong = 0,
-	crawlTiles = 0,
-	strength = 0,
-	localPhys = nil,
-}
-
 CrawlerDozer.registerDozerImpulseProvider("bladeDrag", function(vehicle)
-	local dbg = CrawlerDozer._bladeDragDebug
-	dbg.active = false
-	dbg.strength = 0
-	dbg.speedKmh = CrawlerDozer.forwardKmh(vehicle) or 0
-	dbg.localPhys = vehicle.isLocalPhysicSim and vehicle:isLocalPhysicSim() or nil
-
 	if not vehicle:isEngineRunning() then
+		return nil
+	end
+	-- World-anchor self-recovery reel bypasses dig drag so a stuck Dig stance can winch out.
+	local w = CrawlerDozer.winchMod(vehicle)
+	if w
+		and w.state == CrawlerDozer.WINCH_STATE_HOOKED
+		and w.targetAnchor
+		and w.reeling
+	then
 		return nil
 	end
 	if not CrawlerDozer.bladeDig(vehicle) then
@@ -38,7 +31,6 @@ CrawlerDozer.registerDozerImpulseProvider("bladeDrag", function(vehicle)
 		crawlKmh = 0.1
 	end
 	local crawlTiles = crawlKmh / 3.6
-	dbg.crawlTiles = crawlTiles
 
 	vehicle:getForwardVector(forward)
 	local fx, fz = forward:x(), forward:z()
@@ -50,7 +42,6 @@ CrawlerDozer.registerDozerImpulseProvider("bladeDrag", function(vehicle)
 
 	vehicle:getLinearVelocity(velocity)
 	local vAlong = velocity:x() * fx + velocity:z() * fz
-	dbg.vAlong = vAlong
 	local speedAlong = math.abs(vAlong)
 	if speedAlong <= crawlTiles then
 		return nil
@@ -67,8 +58,6 @@ CrawlerDozer.registerDozerImpulseProvider("bladeDrag", function(vehicle)
 		return nil
 	end
 
-	dbg.active = true
-	dbg.strength = strength
 	-- Oppose travel along forward (forward excess → rearward force).
 	local sign = vAlong >= 0 and 1 or -1
 	return -fx * strength * sign, -fz * strength * sign, 0, 0

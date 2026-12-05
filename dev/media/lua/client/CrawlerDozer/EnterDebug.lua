@@ -460,18 +460,25 @@ local function runDebug(payload)
 				end
 			end
 		end
+		local anchor = w.targetAnchor
+		local anchorDist = nil
+		if fair and anchor then
+			anchorDist = CrawlerDozer.winchDistXY(fair:x(), fair:y(), anchor.x + 0.5, anchor.y + 0.5)
+		end
 		return {
 			state = w.state,
 			reeling = w.reeling == true,
 			carrierId = w.carrierId,
 			targetVehicleId = w.targetVehicleId,
 			targetAttachment = w.targetAttachment,
+			targetAnchor = anchor,
+			engineCut = w.engineCut,
 			cableLength = w.cableLength,
-			dist = dist,
+			dist = dist or anchorDist,
 			fair = fair and { x = fair:x(), y = fair:y(), z = fair:z() } or nil,
 			fairAtt = fairAtt and { x = fairAtt:x(), y = fairAtt:y(), z = fairAtt:z() } or nil,
 			trailerAtt = trailer and { x = trailer:x(), y = trailer:y(), z = trailer:z() } or nil,
-			targetOk = target ~= nil,
+			targetOk = target ~= nil or anchor ~= nil,
 			targetPhys = target and target.isPhysicsActive and target:isPhysicsActive() or nil,
 			targetStatic = target and target.isStatic or nil,
 			engine = v:isEngineRunning(),
@@ -594,12 +601,6 @@ local function runToggleBlade(payload)
 	local height
 	if payload and payload.bladeHeight ~= nil then
 		height = CrawlerDozer.normalizeBladeHeight(payload.bladeHeight)
-	elseif payload and payload.bladeDown ~= nil then
-		if payload.bladeDown == true then
-			height = CrawlerDozer.BLADE_HEIGHT_DIG
-		else
-			height = CrawlerDozer.BLADE_HEIGHT_UP
-		end
 	else
 		height = CrawlerDozer.nextBladeHeight(CrawlerDozer.bladeHeight(vehicle))
 	end
@@ -640,11 +641,9 @@ local function runToggleBlade(payload)
 	return {
 		ok = true,
 		bladeHeight = height,
-		bladeDown = CrawlerDozer.bladeDown(vehicle),
 		angle = angle,
 		activeModel = activeModelId,
 		fullyDig = CrawlerDozer.bladeFullyDig(vehicle),
-		fullyDown = CrawlerDozer.bladeFullyDig(vehicle),
 		offset = { x = ox, y = oy, z = oz },
 		rotate = { x = rx, y = ry, z = rz },
 		hasPart = part ~= nil,
@@ -700,18 +699,53 @@ local function registerHooks()
 			if not CrawlerDozer.isDozer(vehicle) then
 				return { ok = false, error = "not_in_dozer" }
 			end
-			local dbg = CrawlerDozer._bladeDragDebug or {}
 			local localPhys = nil
 			if vehicle.isLocalPhysicSim then
 				localPhys = vehicle:isLocalPhysicSim() and true or false
 			end
 			local providerOk = CrawlerDozer.registerDozerImpulseProvider ~= nil
+			local crawlKmh = CrawlerDozer.BLADE_CRAWL_KMH
+			if crawlKmh < 0.1 then
+				crawlKmh = 0.1
+			end
+			local crawlTiles = crawlKmh / 3.6
+			local fwd = Vector3f.new()
+			local vel = Vector3f.new()
+			vehicle:getForwardVector(fwd)
+			vehicle:getLinearVelocity(vel)
+			local fx, fz = fwd:x(), fwd:z()
+			local flen = math.sqrt(fx * fx + fz * fz)
+			local vAlong = 0
+			if flen >= 0.001 then
+				fx, fz = fx / flen, fz / flen
+				vAlong = vel:x() * fx + vel:z() * fz
+			end
+			local w = CrawlerDozer.winchMod(vehicle)
+			local winchBypass = w
+				and w.state == CrawlerDozer.WINCH_STATE_HOOKED
+				and w.targetAnchor
+				and w.reeling
+			local engine = vehicle:isEngineRunning()
+			local dig = CrawlerDozer.bladeDig(vehicle)
+			local speedAlong = math.abs(vAlong)
+			local strength = 0
+			local active = false
+			if engine and dig and not winchBypass and speedAlong > crawlTiles then
+				local err = speedAlong - crawlTiles
+				local mass = vehicle.getFudgedMass and vehicle:getFudgedMass() or vehicle:getMass()
+				strength = err * mass * CrawlerDozer.BLADE_DRAG_GAIN
+				local cap = mass * CrawlerDozer.BLADE_DRAG_MAX
+				if strength > cap then
+					strength = cap
+				end
+				active = strength >= 0.01
+			end
 			return {
 				ok = true,
 				bladeHeight = CrawlerDozer.bladeHeight(vehicle),
-				bladeDig = CrawlerDozer.bladeDig(vehicle),
+				bladeDig = dig,
 				speedKmh = CrawlerDozer.forwardKmh(vehicle),
-				engine = vehicle:isEngineRunning(),
+				engine = engine,
 				localPhys = localPhys,
 				driverIsLocal = player and player.isLocalPlayer and player:isLocalPlayer() or nil,
 				crawlKmh = CrawlerDozer.BLADE_CRAWL_KMH,
@@ -719,8 +753,30 @@ local function registerHooks()
 				dragMax = CrawlerDozer.BLADE_DRAG_MAX,
 				impulseBound = CrawlerDozer._dozerImpulseBound == true,
 				providerRegister = providerOk,
-				dbg = dbg,
+				dbg = {
+					active = active,
+					speedKmh = CrawlerDozer.forwardKmh(vehicle) or 0,
+					vAlong = vAlong,
+					crawlTiles = crawlTiles,
+					strength = strength,
+					localPhys = localPhys,
+					winchBypass = winchBypass and true or false,
+				},
 			}
+		end)
+		PzDevMcpHooks.register("CrawlerDozer.fx_test", function(_payload)
+			local player = getPlayer()
+			if not player then
+				return { ok = false, error = "no player" }
+			end
+			if not CrawlerDozer.Fx or not CrawlerDozer.Fx.start then
+				return { ok = false, error = "fx missing" }
+			end
+			local x = math.floor(player:getX())
+			local y = math.floor(player:getY())
+			local z = math.floor(player:getZ())
+			CrawlerDozer.Fx.start("e_americanlindenJUMBO_1_0", x, y, z, 1, 0)
+			return { ok = true, x = x, y = y, z = z }
 		end)
 		PzDevMcpHooks.register("CrawlerDozer.show_driver_seat", runShowDriverSeat)
 		PzDevMcpHooks.register("CrawlerDozer.reload_vehicles", function(_payload)
@@ -816,16 +872,25 @@ local function registerHooks()
 					end
 				end
 			end
-			local dwell = CrawlerDozer.getDwellDebug and CrawlerDozer.getDwellDebug() or nil
 			local bd = player:getBodyDamage()
 			if payload and payload.ungod == true and player.setGodMod then
 				player:setGodMod(false)
 			end
+			if payload and payload.spikePanic == true and CrawlerDozer.debugSpikeBreachPanic then
+				CrawlerDozer.debugSpikeBreachPanic()
+			end
+			local panicBefore = player:getStats():get(CharacterStat.PANIC)
+			local panicAfterClear = nil
+			if payload and payload.clearPanic == true then
+				player:getStats():reset(CharacterStat.PANIC)
+				player:getStats():set(CharacterStat.PANIC, 0)
+				panicAfterClear = player:getStats():get(CharacterStat.PANIC)
+			end
+			local dwell = CrawlerDozer.getDwellDebug and CrawlerDozer.getDwellDebug() or nil
 			return {
 				ok = true,
 				speed = v:getCurrentSpeedKmHour(),
 				bladeHeight = CrawlerDozer.bladeHeight(v),
-				bladeDown = CrawlerDozer.bladeDown(v),
 				clearWanted = CrawlerDozer.dwellClearWanted and CrawlerDozer.dwellClearWanted(v) or nil,
 				doorItem = part and part:getInventoryItem() ~= nil,
 				doorOpen = door and door:isOpen() or nil,
@@ -839,6 +904,11 @@ local function registerHooks()
 				bitten = bd and bd:getNumPartsBitten() or nil,
 				injured = bd and bd:HasInjury() or nil,
 				god = player:isGodMod() and true or false,
+				panic = player:getStats():get(CharacterStat.PANIC),
+				panicBefore = panicBefore,
+				panicAfterClear = panicAfterClear,
+				visibleZombies = player:getStats().getNumVisibleZombies and player:getStats():getNumVisibleZombies() or nil,
+				betaEffect = player.getBetaEffect and player:getBetaEffect() or nil,
 				uprightInCab = uprightIn,
 				attackingAdjacent = attackingAdj,
 				attackingInCab = attackingIn,
@@ -1129,6 +1199,7 @@ local function registerHooks()
 			w.carrierId = nil
 			w.targetVehicleId = best:getId()
 			w.targetAttachment = attach
+			w.targetAnchor = nil
 			w.cableLength = math.max(CrawlerDozer.WINCH_MIN_DIST, cableDist)
 			-- Board settle clears leftover reeling and keeps cableLength; pass action=reel to start haul.
 			w.reeling = action == "reel"
@@ -1142,6 +1213,357 @@ local function registerHooks()
 				dist = cableDist,
 				brakeBefore = best.getBrakingForce and best:getBrakingForce() or nil,
 			}
+		end)
+		-- World-anchor self-recovery verify: hook nearest size-4+ tree or ore boulder while carrying.
+		PzDevMcpHooks.register("CrawlerDozer.winch_anchor_test", function(payload)
+			local player = getPlayer()
+			if not player then
+				return { ok = false, error = "no player" }
+			end
+			local action = payload and payload.action or "hook"
+			local dozer = CrawlerDozer.findCarryingDozer(player)
+			if not dozer then
+				dozer = player:getVehicle()
+				if not CrawlerDozer.isDozer(dozer) then
+					local cell = player:getCell()
+					local vehicles = cell and cell:getVehicles()
+					if vehicles then
+						local it = vehicles:iterator()
+						while it:hasNext() do
+							local v = it:next()
+							if CrawlerDozer.isDozer(v) then
+								dozer = v
+								break
+							end
+						end
+					end
+				end
+			end
+			if not dozer then
+				return { ok = false, error = "no dozer" }
+			end
+			local w = CrawlerDozer.winchMod(dozer)
+			if action == "status" then
+				local loaded, kind, obj, tx, ty, tz = CrawlerDozer.winchAnchor(w)
+				local fair = CrawlerDozer.winchFairleadWorld(dozer)
+				local dist, clearance = nil, nil
+				if fair and tx and ty then
+					dist = CrawlerDozer.winchDistXY(fair:x(), fair:y(), tx, ty)
+					clearance = CrawlerDozer.winchHullClearance and CrawlerDozer.winchHullClearance(dozer, tx, ty) or nil
+				end
+				return {
+					ok = true,
+					state = w.state,
+					reeling = w.reeling == true,
+					targetAnchor = w.targetAnchor,
+					engineCut = w.engineCut,
+					cableLength = w.cableLength,
+					anchor = { loaded = loaded, kind = kind, tx = tx, ty = ty, tz = tz, hasObj = obj ~= nil },
+					selfReel = {
+						dist = dist,
+						clearance = clearance,
+						cableLength = w.cableLength,
+						reeling = w.reeling == true,
+						brake = dozer.getBrakingForce and dozer:getBrakingForce() or nil,
+						localPhys = dozer.isLocalPhysicSim and dozer:isLocalPhysicSim() or nil,
+					},
+					helpers = {
+						findNearest = CrawlerDozer.findNearestWinchAnchor ~= nil,
+						hullClearance = CrawlerDozer.winchHullClearance ~= nil,
+					},
+				}
+			end
+
+			if action == "reel" then
+				if w.state ~= CrawlerDozer.WINCH_STATE_HOOKED or not w.targetAnchor then
+					return { ok = false, error = "not world-anchored" }
+				end
+				if player:getVehicle() ~= dozer then
+					return { ok = false, error = "board dozer first" }
+				end
+				if not dozer:isEngineRunning() then
+					dozer:tryStartEngine(true)
+				end
+				w.reeling = true
+				if CrawlerDozer.Server and CrawlerDozer.Server.setWinchReel then
+					CrawlerDozer.Server.setWinchReel(player, { vehicle = dozer:getId(), reeling = true })
+				end
+				return { ok = true, reeling = true, targetAnchor = w.targetAnchor, cableLength = w.cableLength }
+			end
+			if action == "unhook" then
+				if CrawlerDozer.Server and CrawlerDozer.Server.unhookWinch then
+					CrawlerDozer.Server.unhookWinch(player, { vehicle = dozer:getId() })
+				end
+				return { ok = true, state = CrawlerDozer.winchState(dozer) }
+			end
+			if action == "screen_probe" or action == "smash_screen" or action == "hook_screen" or action == "rip_screen" then
+				local screen, glassSmashed = nil, nil
+				if CrawlerDozer.findNearestWinchScreen then
+					screen, glassSmashed = CrawlerDozer.findNearestWinchScreen(dozer, player)
+				end
+				local sq = screen and screen.getSquare and screen:getSquare() or nil
+				local window = sq and CrawlerDozer.winchScreenWindow and CrawlerDozer.winchScreenWindow(sq) or nil
+				local probe = {
+					ok = true,
+					action = action,
+					hasHelpers = CrawlerDozer.winchSecurityScreenOnSquare ~= nil,
+					found = screen ~= nil,
+					glassSmashed = glassSmashed,
+					window = window and {
+						class = tostring(window),
+						smashed = window.isSmashed and window:isSmashed() or nil,
+						destroyed = window.isDestroyed and window:isDestroyed() or nil,
+					} or nil,
+					square = sq and { x = sq:getX(), y = sq:getY(), z = sq:getZ() } or nil,
+					state = w.state,
+				}
+				if action == "screen_probe" then
+					local kind, obj, reason = CrawlerDozer.findNearestWinchAnchor(dozer, player)
+					probe.nearestAnchor = { kind = kind, hasObj = obj ~= nil, reason = reason }
+					return probe
+				end
+				if not screen or not sq then
+					probe.ok = false
+					probe.error = "no screen"
+					return probe
+				end
+				if w.state == CrawlerDozer.WINCH_STATE_STOWED then
+					w.state = CrawlerDozer.WINCH_STATE_CARRYING
+					w.carrierId = CrawlerDozer.playerWinchId(player)
+					w.targetVehicleId = nil
+					w.targetAttachment = nil
+					w.targetAnchor = nil
+					w.reeling = false
+				end
+				if not player:getVehicle() then
+					player:setX(sq:getX() + 0.5)
+					player:setY(sq:getY() + 0.5)
+					player:setZ(sq:getZ())
+				end
+				w.state = CrawlerDozer.WINCH_STATE_CARRYING
+				w.carrierId = CrawlerDozer.playerWinchId(player)
+				local ax, ay, az = sq:getX(), sq:getY(), sq:getZ()
+				if action == "smash_screen" then
+					if CrawlerDozer.Server and CrawlerDozer.Server.smashWinchScreenGlass then
+						CrawlerDozer.Server.smashWinchScreenGlass(player, {
+							vehicle = dozer:getId(),
+							x = ax,
+							y = ay,
+							z = az,
+						})
+					end
+					probe.glassSmashedAfter = CrawlerDozer.winchScreenGlassSmashed(sq)
+					probe.ok = probe.glassSmashedAfter == true
+					return probe
+				end
+				if action == "hook_screen" then
+					if CrawlerDozer.Server and CrawlerDozer.Server.hookWinchAnchor then
+						CrawlerDozer.Server.hookWinchAnchor(player, {
+							vehicle = dozer:getId(),
+							x = ax,
+							y = ay,
+							z = az,
+						})
+					end
+					w = CrawlerDozer.winchMod(dozer)
+					probe.state = w.state
+					probe.targetAnchor = w.targetAnchor
+					probe.ok = w.state == CrawlerDozer.WINCH_STATE_HOOKED and w.targetAnchor ~= nil
+					probe.glassGate = CrawlerDozer.winchScreenGlassSmashed(sq)
+					return probe
+				end
+				if action == "rip_screen" then
+					if w.state ~= CrawlerDozer.WINCH_STATE_HOOKED or not w.targetAnchor then
+						if CrawlerDozer.Server and CrawlerDozer.Server.hookWinchAnchor then
+							CrawlerDozer.Server.hookWinchAnchor(player, {
+								vehicle = dozer:getId(),
+								x = ax,
+								y = ay,
+								z = az,
+							})
+						end
+						w = CrawlerDozer.winchMod(dozer)
+					end
+					if w.state ~= CrawlerDozer.WINCH_STATE_HOOKED then
+						probe.ok = false
+						probe.error = "not hooked"
+						probe.state = w.state
+						return probe
+					end
+					local ripped = false
+					if payload and payload.force == true then
+						-- Dev force: same authority body as ripWinchScreen (boarding is flaky in MCP).
+						local screenObj = CrawlerDozer.winchSecurityScreenOnSquare(sq)
+						if screenObj and sq.transmitRemoveItemFromSquare then
+							if CrawlerDozer.dropMetalBarsScrap then
+								CrawlerDozer.dropMetalBarsScrap(sq, player)
+							end
+							sq:transmitRemoveItemFromSquare(screenObj)
+							CrawlerDozer.clearWinchState(dozer)
+							ripped = true
+							probe.forcedRip = true
+						end
+					else
+						if player:getVehicle() ~= dozer and ISVehicleMenu and ISVehicleMenu.onEnterAux then
+							ISVehicleMenu.onEnterAux(player, dozer, 0)
+						end
+						if player:getVehicle() == dozer and CrawlerDozer.Server and CrawlerDozer.Server.ripWinchScreen then
+							CrawlerDozer.Server.ripWinchScreen(player, {
+								vehicle = dozer:getId(),
+								x = ax,
+								y = ay,
+								z = az,
+							})
+							ripped = true
+						end
+					end
+					if not ripped then
+						probe.ok = false
+						probe.error = "board dozer first"
+						probe.state = w.state
+						probe.targetAnchor = w.targetAnchor
+						return probe
+					end
+					local still = CrawlerDozer.winchSecurityScreenOnSquare(sq)
+					probe.screenGone = still == nil
+					probe.state = CrawlerDozer.winchState(dozer)
+					probe.ok = still == nil
+					probe.driving = player:getVehicle() == dozer
+					return probe
+				end
+			end
+			-- Default: ensure carrying, find nearest anchor, hook.
+			if w.state == CrawlerDozer.WINCH_STATE_STOWED then
+				w.state = CrawlerDozer.WINCH_STATE_CARRYING
+				w.carrierId = CrawlerDozer.playerWinchId(player)
+				w.targetVehicleId = nil
+				w.targetAttachment = nil
+				w.targetAnchor = nil
+				w.reeling = false
+			end
+			local want = payload and payload.kind or nil
+			local kind, obj, reason = CrawlerDozer.findNearestWinchAnchor(dozer, player)
+			if want == "boulder" or want == "tree" or want == "screen" then
+				kind, obj, reason = nil, nil, nil
+				local cell = player:getCell()
+				local px, py, pz = player:getX(), player:getY(), math.floor(player:getZ())
+				local dx0 = dozer:getX()
+				local dy0 = dozer:getY()
+				local forceFind = payload and payload.force == true
+				local bestD
+				for x = math.floor(px - 20), math.ceil(px + 20) do
+					for y = math.floor(py - 20), math.ceil(py + 20) do
+						local sq = cell and cell:getGridSquare(x, y, pz) or nil
+						local k, o = CrawlerDozer.winchAnchorOnSquare(sq)
+						if k == want and o then
+							local ok = forceFind or CrawlerDozer.winchAnchorable(dozer, k, o)
+							if ok then
+								-- Prefer anchors near the dozer fairlead, not the player.
+								local d = CrawlerDozer.winchDistXY(dx0, dy0, x + 0.5, y + 0.5)
+								if not bestD or d < bestD then
+									kind, obj, bestD = k, o, d
+								end
+							end
+						end
+					end
+				end
+				if not kind then
+					reason = "range"
+				end
+			end
+			if not kind or not obj then
+				return { ok = false, error = "no anchor", reason = reason }
+			end
+			local sq = obj:getSquare()
+			local ax, ay, az = sq:getX(), sq:getY(), sq:getZ()
+			-- Stand next to the anchor so the normal server distance check can pass.
+			if not player:getVehicle() then
+				player:setX(ax + 0.5)
+				player:setY(ay + 0.5)
+				player:setZ(az)
+			end
+			w.state = CrawlerDozer.WINCH_STATE_CARRYING
+			w.carrierId = CrawlerDozer.playerWinchId(player)
+			if CrawlerDozer.Server and CrawlerDozer.Server.hookWinchAnchor then
+				CrawlerDozer.Server.hookWinchAnchor(player, {
+					vehicle = dozer:getId(),
+					x = ax,
+					y = ay,
+					z = az,
+				})
+			end
+			w = CrawlerDozer.winchMod(dozer)
+			-- Dev force: apply hooked state even if cable/range checks still fail.
+			if (payload and payload.force) and (w.state ~= CrawlerDozer.WINCH_STATE_HOOKED or not w.targetAnchor) then
+				local fair = CrawlerDozer.winchFairleadWorld(dozer, Vector3f.new())
+				local cableDist = fair and CrawlerDozer.winchCableDist(dozer, fair, ax + 0.5, ay + 0.5) or CrawlerDozer.WINCH_TREE_MIN_CABLE
+				if cableDist < CrawlerDozer.WINCH_TREE_MIN_CABLE then
+					cableDist = CrawlerDozer.WINCH_TREE_MIN_CABLE
+				end
+				if cableDist > CrawlerDozer.WINCH_MAX_DIST then
+					cableDist = CrawlerDozer.WINCH_MAX_DIST
+				end
+				w.state = CrawlerDozer.WINCH_STATE_HOOKED
+				w.carrierId = nil
+				w.targetVehicleId = nil
+				w.targetAttachment = nil
+				w.targetAnchor = { x = ax, y = ay, z = az }
+				w.cableLength = cableDist
+				w.reeling = false
+				if dozer.transmitModData then
+					dozer:transmitModData()
+				end
+			end
+			w = CrawlerDozer.winchMod(dozer)
+			return {
+				ok = w.state == CrawlerDozer.WINCH_STATE_HOOKED and w.targetAnchor ~= nil,
+				kind = kind,
+				size = kind == "tree" and obj.getSize and obj:getSize() or nil,
+				anchor = { x = ax, y = ay, z = az },
+				targetAnchor = w.targetAnchor,
+				cableLength = w.cableLength,
+				state = w.state,
+				forced = payload and payload.force == true or nil,
+			}
+		end)
+		PzDevMcpHooks.register("CrawlerDozer.scrape_probe", function(payload)
+			local player = getPlayer()
+			if not player then
+				return { ok = false, error = "no player" }
+			end
+			local cell = getCell()
+			if not cell then
+				return { ok = false, error = "no cell" }
+			end
+			local x = payload and payload.x or math.floor(player:getX())
+			local y = payload and payload.y or math.floor(player:getY())
+			local z = payload and payload.z or math.floor(player:getZ())
+			local radius = payload and payload.radius or 0
+			local scraped = {}
+			for dx = -radius, radius do
+				for dy = -radius, radius do
+					local sq = cell:getGridSquare(x + dx, y + dy, z)
+					if sq and CrawlerDozer.Server and CrawlerDozer.Server.scrapeSquare then
+						local before = {}
+						local objs = sq:getObjects()
+						for i = 0, objs:size() - 1 do
+							local obj = objs:get(i)
+							local spr = obj and obj:getSprite()
+							local name = spr and spr:getName() or nil
+							if name and (name:find("^boulders_") or name:find("^crafting_ore_")) then
+								local props = obj:getProperties()
+								local custom = props and props:has("CustomName") and props:get("CustomName") or nil
+								before[#before + 1] = { sprite = name, custom = custom, ores = obj.isOres and obj:isOres() or false }
+							end
+						end
+						CrawlerDozer.Server.scrapeSquare(sq)
+						if #before > 0 then
+							scraped[#scraped + 1] = { x = x + dx, y = y + dy, z = z, before = before }
+						end
+					end
+				end
+			end
+			return { ok = true, x = x, y = y, z = z, radius = radius, scraped = scraped }
 		end)
 		print("[CrawlerDozer] enter_debug hooks registered (incl purge, toggle_blade, show_driver_seat)")
 	end

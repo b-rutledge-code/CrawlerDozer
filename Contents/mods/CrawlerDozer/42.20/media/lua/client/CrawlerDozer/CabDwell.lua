@@ -108,6 +108,25 @@ local function pressureFx(vehicle, now, uprightCount, attackingCount)
 	end
 end
 
+local function spikeBreachPanic(player)
+	if not player then
+		return
+	end
+	player:getBodyDamage():IncreasePanic(CrawlerDozer.DWELL_BREACH_PANIC)
+	-- Force the next HeartBeat tick so volume jumps with the new panic immediately.
+	player:setHeartDelay(0)
+end
+
+local function clearBreachPanic(player)
+	if not player then
+		return
+	end
+	local stats = player:getStats()
+	if stats:get(CharacterStat.PANIC) > 0 then
+		stats:set(CharacterStat.PANIC, 0)
+	end
+end
+
 local function setBreached(vehicle, value)
 	if value == breached then
 		return
@@ -115,11 +134,39 @@ local function setBreached(vehicle, value)
 	breached = value
 	local args = { vehicle = vehicle:getId() }
 	if value then
+		spikeBreachPanic(getPlayer())
 		sendAuth("dwellBreach", args)
 	else
+		clearBreachPanic(getPlayer())
 		sendAuth("dwellClear", args)
 	end
 end
+
+function CrawlerDozer.getDwellDebug()
+	local player = getPlayer()
+	local panic = 0
+	if player then
+		panic = player:getStats():get(CharacterStat.PANIC)
+	end
+	return {
+		meter = meter,
+		breached = breached,
+		quietMs = quietMs,
+		trackedVehicleId = trackedVehicleId,
+		panic = panic,
+		breachPanic = CrawlerDozer.DWELL_BREACH_PANIC,
+	}
+end
+
+function CrawlerDozer.debugSpikeBreachPanic()
+	spikeBreachPanic(getPlayer())
+	return CrawlerDozer.getDwellDebug()
+end
+
+-- Remove before redefine so reload_lua_file does not stack handlers.
+Events.OnPlayerUpdate.Remove(CrawlerDozer.onDwellPlayerUpdate)
+Events.OnEnterVehicle.Remove(CrawlerDozer.onDwellEnterVehicle)
+Events.OnExitVehicle.Remove(CrawlerDozer.onDwellExitVehicle)
 
 function CrawlerDozer.onDwellPlayerUpdate(player)
 	if not player or player ~= getPlayer() then
@@ -187,16 +234,12 @@ function CrawlerDozer.onDwellPlayerUpdate(player)
 		quietMs = 0
 	end
 
-	pressureFx(vehicle, now, upright, attacking)
-end
+	-- Outside breach, hold panic at 0 so the spike cannot linger after clear/reload desync.
+	if not breached then
+		clearBreachPanic(player)
+	end
 
-function CrawlerDozer.getDwellDebug()
-	return {
-		meter = meter,
-		breached = breached,
-		quietMs = quietMs,
-		trackedVehicleId = trackedVehicleId,
-	}
+	pressureFx(vehicle, now, upright, attacking)
 end
 
 function CrawlerDozer.onDwellEnterVehicle(character)
@@ -207,6 +250,7 @@ function CrawlerDozer.onDwellEnterVehicle(character)
 	if not CrawlerDozer.isDozer(vehicle) then
 		return
 	end
+	clearBreachPanic(character)
 	resetLocal()
 	lastUpdateMs = 0
 	sendAuth("dwellClear", { vehicle = vehicle:getId() })
@@ -220,13 +264,11 @@ function CrawlerDozer.onDwellExitVehicle(character)
 	if trackedVehicleId ~= nil then
 		sendAuth("dwellClear", { vehicle = trackedVehicleId })
 	end
+	clearBreachPanic(character)
 	resetLocal()
 	lastUpdateMs = 0
 end
 
-Events.OnPlayerUpdate.Remove(CrawlerDozer.onDwellPlayerUpdate)
 Events.OnPlayerUpdate.Add(CrawlerDozer.onDwellPlayerUpdate)
-Events.OnEnterVehicle.Remove(CrawlerDozer.onDwellEnterVehicle)
 Events.OnEnterVehicle.Add(CrawlerDozer.onDwellEnterVehicle)
-Events.OnExitVehicle.Remove(CrawlerDozer.onDwellExitVehicle)
 Events.OnExitVehicle.Add(CrawlerDozer.onDwellExitVehicle)

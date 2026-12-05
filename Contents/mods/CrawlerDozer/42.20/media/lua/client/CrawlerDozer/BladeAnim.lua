@@ -6,78 +6,6 @@ require "CrawlerDozer/CrawlerDozerConfig"
 CrawlerDozer = CrawlerDozer or {}
 CrawlerDozer.BladeAnim = CrawlerDozer.BladeAnim or {}
 
--- #region agent log
-local _dbgLastTickLogMs = 0
-local _dbgLastWrite = { ms = -1, id = nil, angle = nil, modelId = nil }
-local function _dbgEmit(hyp, loc, msg, dataStr)
-	local ts = getTimestampMs and getTimestampMs() or 0
-	print(string.format(
-		'[DBG:dbb360] {"sessionId":"dbb360","runId":"post-fix","hypothesisId":"%s","location":"%s","message":"%s","data":%s,"timestamp":%d}',
-		hyp, loc, msg, dataStr, ts
-	))
-end
-local function _dbgSnap(reason, getAngleFn, getActiveModelFn)
-	local player = getSpecificPlayer and getSpecificPlayer(0) or nil
-	local cell = player and player:getCell() or (getCell and getCell() or nil)
-	local vehicles = cell and cell:getVehicles() or nil
-	if not vehicles then
-		_dbgEmit("VERIFY", "BladeAnim.lua:snap", reason, '{"noVehicles":true}')
-		return
-	end
-	local playerVeh = player and player:getVehicle() or nil
-	local items = {}
-	local modelRefs = {}
-	local sameActiveModel = true
-	local firstActive = nil
-	local it = vehicles:iterator()
-	local idx = 0
-	while it:hasNext() do
-		local v = it:next()
-		if CrawlerDozer.isDozer(v) then
-			idx = idx + 1
-			local md = v:getModData()
-			local part = v:getPartById(CrawlerDozer.BLADE_PART)
-			local sp = part and part:getScriptPart() or nil
-			local activeId = getActiveModelFn and getActiveModelFn(v) or CrawlerDozer.BLADE_MODEL
-			if firstActive == nil then
-				firstActive = activeId
-			elseif firstActive ~= activeId then
-				sameActiveModel = false
-			end
-			local model = sp and sp:getModelById(activeId) or nil
-			local mRef = tostring(model)
-			modelRefs[activeId] = mRef
-			local rot = model and model:getRotate() or nil
-			local off = model and model:getOffset() or nil
-			local ang = getAngleFn and getAngleFn(v) or -999
-			local pose = CrawlerDozer.BladeAnim._dbgPose and CrawlerDozer.BladeAnim._dbgPose(v) or nil
-			items[#items + 1] = string.format(
-				'{"idx":%d,"id":%s,"isPlayerVeh":%s,"modHeight":"%s","cfgHeight":"%s","poseAngle":%.2f,"targetAngle":%.2f,"activeModel":"%s","slotId":%s,"plowReady":%s,"plowWanted":%s,"modelRef":"%s","rotX":%.2f,"offY":%.4f,"offZ":%.4f}',
-				idx,
-				tostring(v.getId and v:getId() or -1),
-				tostring(v == playerVeh),
-				tostring(md and md.bladeHeight or "nil"),
-				tostring(CrawlerDozer.bladeHeight(v)),
-				tonumber(ang) or -999,
-				tonumber(CrawlerDozer.bladeAngleForHeight(CrawlerDozer.bladeHeight(v))) or -999,
-				tostring(activeId),
-				pose and tostring(pose.slotId or "nil") or "nil",
-				tostring(CrawlerDozer.bladePlowReady(v)),
-				tostring(CrawlerDozer.bladePlowWanted(v)),
-				mRef,
-				rot and rot:x() or -999,
-				off and off:y() or -999,
-				off and off:z() or -999
-			)
-		end
-	end
-	_dbgEmit("VERIFY", "BladeAnim.lua:snap", reason, string.format(
-		'{"dozerCount":%d,"sameActiveModel":%s,"dozers":[%s]}',
-		idx, tostring(sameActiveModel), table.concat(items, ",")
-	))
-end
--- #endregion
-
 local poseById = {}
 local slotOwner = {}
 
@@ -234,30 +162,9 @@ local function writeAngle(vehicle, angle)
 	if not scriptPart then
 		return
 	end
-	-- #region agent log
-	local _dbgNow = getTimestampMs and getTimestampMs() or 0
-	local _dbgId = vehicleId(vehicle)
-	if _dbgLastWrite.id ~= _dbgId
-		and _dbgLastWrite.angle ~= angle
-		and _dbgLastWrite.modelId == pose.activeModel
-		and _dbgLastWrite.ms
-		and (_dbgNow - _dbgLastWrite.ms) < 50 then
-		if _dbgNow - _dbgLastTickLogMs >= 2000 then
-			_dbgLastTickLogMs = _dbgNow
-			_dbgEmit("A", "BladeAnim.lua:writeAngle", "same_tick_same_model_overwrite", string.format(
-				'{"prevId":%s,"prevAngle":%.2f,"curId":%s,"curAngle":%.2f,"modelId":"%s"}',
-				tostring(_dbgLastWrite.id), tonumber(_dbgLastWrite.angle) or -999,
-				tostring(_dbgId), tonumber(angle) or -999, tostring(pose.activeModel)
-			))
-		end
-	end
-	_dbgLastWrite.ms = _dbgNow
-	_dbgLastWrite.id = _dbgId
-	_dbgLastWrite.angle = angle
-	_dbgLastWrite.modelId = pose.activeModel
-	-- #endregion
 	writeModelAngle(scriptPart, pose.activeModel, angle)
 end
+
 
 local function poseFor(vehicle)
 	local id = vehicleId(vehicle)
@@ -299,6 +206,17 @@ function CrawlerDozer.BladeAnim.getAngle(vehicle)
 	return targetAngle(vehicle)
 end
 
+function CrawlerDozer.BladeAnim.isMoving(vehicle)
+	if not vehicle then
+		return false
+	end
+	local pose = poseById[vehicleId(vehicle)]
+	if not pose then
+		return false
+	end
+	return math.abs(pose.angle - pose.target) > 0.25
+end
+
 function CrawlerDozer.BladeAnim.getActiveModelId(vehicle)
 	if not vehicle then
 		return nil
@@ -310,30 +228,12 @@ function CrawlerDozer.BladeAnim.getActiveModelId(vehicle)
 	return CrawlerDozer.bladeModelForHeight(CrawlerDozer.bladeHeight(vehicle))
 end
 
--- #region agent log
-function CrawlerDozer.BladeAnim._dbgPose(vehicle)
-	if not vehicle then
-		return nil
-	end
-	return poseById[vehicleId(vehicle)]
-end
--- #endregion
-
 function CrawlerDozer.BladeAnim.setTarget(vehicle, height, instant)
 	if onDedicatedServer() or not vehicle then
 		return
 	end
 	local pose = poseFor(vehicle)
-	local nextHeight = CrawlerDozer.normalizeBladeHeight(height)
-	if not nextHeight then
-		if height == true then
-			nextHeight = CrawlerDozer.BLADE_HEIGHT_DIG
-		elseif height == false then
-			nextHeight = CrawlerDozer.BLADE_HEIGHT_UP
-		else
-			nextHeight = CrawlerDozer.bladeHeight(vehicle)
-		end
-	end
+	local nextHeight = CrawlerDozer.normalizeBladeHeight(height) or CrawlerDozer.bladeHeight(vehicle)
 	pose.target = CrawlerDozer.bladeAngleForHeight(nextHeight)
 	if pose.angle ~= pose.target or instant then
 		ensureLiveSlot(vehicle, pose)
@@ -429,19 +329,3 @@ if CrawlerDozer._bladeAnimOnTick then
 end
 CrawlerDozer._bladeAnimOnTick = onTick
 Events.OnTick.Add(onTick)
-
--- #region agent log
--- Register after onTick so snapshots see claimed slots from the same frame.
-if CrawlerDozer._dbgBladeAnimTick then
-	Events.OnTick.Remove(CrawlerDozer._dbgBladeAnimTick)
-end
-CrawlerDozer._dbgBladeAnimTick = function()
-	local now = getTimestampMs and getTimestampMs() or 0
-	if now - _dbgLastTickLogMs >= 2500 then
-		_dbgLastTickLogMs = now
-		_dbgSnap("tick_snap", CrawlerDozer.BladeAnim.getAngle, CrawlerDozer.BladeAnim.getActiveModelId)
-	end
-end
-Events.OnTick.Add(CrawlerDozer._dbgBladeAnimTick)
-_dbgSnap("reload_immediate", CrawlerDozer.BladeAnim.getAngle, CrawlerDozer.BladeAnim.getActiveModelId)
--- #endregion

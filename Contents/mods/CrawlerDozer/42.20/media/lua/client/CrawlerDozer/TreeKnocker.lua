@@ -1,4 +1,5 @@
--- Driver OnTick: blade-dig push (size-scaled knock) and dirt scrape under the scoop.
+-- Driver OnTick: blade-dig push (size-scaled knock), dirt scrape under Dig scoop,
+-- and Ground/Dig blade smash on the blade strip.
 
 require "CrawlerDozer/CrawlerDozerConfig"
 
@@ -17,6 +18,8 @@ local SHAKE_REFRESH_MS = 900
 local PROBE_FORWARD = 0
 local PROBE_SIDE = 0
 local SCRAPE_SIDE = 1
+-- Candidate squares only; smash still requires bladeNearFenceEdge on authority.
+local FENCE_CANDIDATE_REACH = 1.0
 
 local function playPushSound(vehicle, soundName)
 	if CrawlerDozer.Sound and CrawlerDozer.Sound.playWorld then
@@ -89,6 +92,8 @@ local function sendAuth(command, args)
 		CrawlerDozer.Server.cancelPush(player, args)
 	elseif command == "scrapeDirt" then
 		CrawlerDozer.Server.scrapeDirt(player, args)
+	elseif command == "smashBlade" then
+		CrawlerDozer.Server.smashBlade(player, args)
 	end
 end
 
@@ -257,6 +262,47 @@ local function gearNumber(vehicle)
 	return 0
 end
 
+local function bladeStripSquares(vehicle, cell, z, blade, fx, fy, forwardReach)
+	if not blade or not cell then
+		return nil
+	end
+	local sfx, sfy = fx, fy
+	local slen = math.sqrt(sfx * sfx + sfy * sfy)
+	if slen < 0.001 then
+		sfx, sfy = 0, 1
+		slen = 1
+	end
+	sfx, sfy = sfx / slen, sfy / slen
+	local srx, sry = -sfy, sfx
+	local strip = {}
+	local seen = {}
+	local function addStrip(wx, wy)
+		local key = wx .. "," .. wy
+		if seen[key] then
+			return
+		end
+		seen[key] = true
+		local sq = cell:getGridSquare(wx, wy, z)
+		if sq then
+			table.insert(strip, { x = sq:getX(), y = sq:getY(), z = sq:getZ() })
+		end
+	end
+	local function addAt(bx, by)
+		addStrip(math.floor(bx), math.floor(by))
+		for side = -SCRAPE_SIDE, SCRAPE_SIDE do
+			if side ~= 0 then
+				addStrip(math.floor(bx + srx * side), math.floor(by + sry * side))
+			end
+		end
+	end
+	addAt(blade:x(), blade:y())
+	forwardReach = forwardReach or 0
+	if forwardReach > 0.001 then
+		addAt(blade:x() + sfx * forwardReach, blade:y() + sfy * forwardReach)
+	end
+	return strip
+end
+
 local function onTick()
 	local player = getPlayer()
 	if not player then
@@ -267,56 +313,55 @@ local function onTick()
 		clearPush(vehicle)
 		return
 	end
-	if not CrawlerDozer.bladeFullyDig(vehicle) then
-		clearPush(vehicle)
-		return
-	end
 
 	local cell = getCell()
 	local z = math.floor(vehicle:getZ())
-	local squares = bladeSquares(vehicle, cell, z)
-	if not squares then
-		clearPush(vehicle)
-		return
-	end
-
 	local speed = CrawlerDozer.forwardKmh(vehicle)
 	local now = getTimestampMs()
 	local fx, fy = getForwardIso(vehicle)
 	local blade = getBladeWorld(vehicle)
+	local plowReady = CrawlerDozer.bladePlowReady(vehicle)
+	local fullyDig = CrawlerDozer.bladeFullyDig(vehicle)
 
-	if speed >= CrawlerDozer.SCRAPE_MIN_SPEED and (now - scrapeMs) >= SCRAPE_INTERVAL_MS then
-		scrapeMs = now
-		local scrapeSquares = {}
-		local seen = {}
-		if blade then
-			local sfx, sfy = fx, fy
-			local slen = math.sqrt(sfx * sfx + sfy * sfy)
-			if slen < 0.001 then
-				sfx, sfy = 0, 1
-				slen = 1
-			end
-			sfx, sfy = sfx / slen, sfy / slen
-			local srx, sry = -sfy, sfx
-			local function addScrape(wx, wy)
-				local key = wx .. "," .. wy
-				if seen[key] then
-					return
-				end
-				seen[key] = true
-				local sq = cell:getGridSquare(wx, wy, z)
-				if sq then
-					table.insert(scrapeSquares, { x = sq:getX(), y = sq:getY(), z = sq:getZ() })
+	-- Blade smash (Ground/Dig) and dirt scrape (Dig): shared blade ± 1 strip cadence.
+	-- Smash also fires when jammed at 0 with forward gas (same as tree push contact).
+	local smashMoving = speed >= CrawlerDozer.SCRAPE_MIN_SPEED
+		or (speed >= 0 and CrawlerDozer.forwardPushing(vehicle))
+	local scrapeMoving = speed >= CrawlerDozer.SCRAPE_MIN_SPEED
+	if blade and (now - scrapeMs) >= SCRAPE_INTERVAL_MS then
+		local wantSmash = plowReady and smashMoving
+		local wantScrape = fullyDig and scrapeMoving
+		if wantSmash or wantScrape then
+			scrapeMs = now
+			if wantSmash then
+				local smashStrip = bladeStripSquares(vehicle, cell, z, blade, fx, fy, FENCE_CANDIDATE_REACH)
+				if smashStrip then
+					sendAuth("smashBlade", {
+						vehicle = vehicle:getId(),
+						squares = smashStrip,
+						bladeX = blade:x(),
+						bladeY = blade:y(),
+					})
 				end
 			end
-			addScrape(math.floor(blade:x()), math.floor(blade:y()))
-			for side = -SCRAPE_SIDE, SCRAPE_SIDE do
-				if side ~= 0 then
-					addScrape(math.floor(blade:x() + srx * side), math.floor(blade:y() + sry * side))
+			if wantScrape then
+				local scrapeStrip = bladeStripSquares(vehicle, cell, z, blade, fx, fy, 0)
+				if scrapeStrip then
+					sendAuth("scrapeDirt", { vehicle = vehicle:getId(), squares = scrapeStrip })
 				end
 			end
-			sendAuth("scrapeDirt", { vehicle = vehicle:getId(), squares = scrapeSquares })
 		end
+	end
+
+	if not fullyDig then
+		clearPush(vehicle)
+		return
+	end
+
+	local squares = bladeSquares(vehicle, cell, z)
+	if not squares then
+		clearPush(vehicle)
+		return
 	end
 
 	-- New pushes: crawl or jammed at 0 against the trunk.
@@ -337,10 +382,6 @@ local function onTick()
 			or not blade
 			or not CrawlerDozer.bladeNearTrunk(blade, pushLocal.x, pushLocal.y, CrawlerDozer.PUSH_CONTACT_HALF)
 		then
-			print(string.format(
-				"[CrawlerDozer] push cancel tree=%d,%d,%d speed=%.2f gear=%s",
-				pushLocal.x, pushLocal.y, pushLocal.z, speed, tostring(gearNumber(vehicle))
-			))
 			clearPush(vehicle)
 			return
 		end
@@ -348,13 +389,10 @@ local function onTick()
 		if pushing then
 			pushLocal.lastGasMs = now
 		elseif (now - (pushLocal.lastGasMs or pushLocal.startMs)) > CrawlerDozer.PUSH_GAS_GRACE_MS then
-			print(string.format(
-				"[CrawlerDozer] push cancel gas tree=%d,%d,%d",
-				pushLocal.x, pushLocal.y, pushLocal.z
-			))
 			clearPush(vehicle)
 			return
 		end
+
 
 		local lockedSq = squareAt(cell, pushLocal.x, pushLocal.y, pushLocal.z)
 		local lockedTree = treeOnSquare(lockedSq)
@@ -382,13 +420,6 @@ local function onTick()
 			tickPushAudio(vehicle, now, held, pushLocal.holdMs)
 		end
 		if held >= pushLocal.holdMs then
-			if not pushLocal.knockLogged then
-				pushLocal.knockLogged = true
-				print(string.format(
-					"[CrawlerDozer] knock tree=%d,%d,%d held=%.0fms need=%.0fms",
-					pushLocal.x, pushLocal.y, pushLocal.z, held, pushLocal.holdMs
-				))
-			end
 			if not pushLocal.finalSnapPlayed then
 				pushLocal.finalSnapPlayed = true
 				playPushSound(vehicle, CrawlerDozer.SOUND_WOOD_SNAP)
@@ -397,6 +428,7 @@ local function onTick()
 		end
 		return
 	end
+
 
 	if not pushing then
 		return
@@ -427,10 +459,6 @@ local function onTick()
 		lastShakeSoundMs = 0,
 		lastCreakSoundMs = 0,
 	}
-	print(string.format(
-		"[CrawlerDozer] push start tree=%d,%d,%d speed=%.2f size=%d hold=%.0fms",
-		pushLocal.x, pushLocal.y, pushLocal.z, speed, size, holdMs
-	))
 	keepTreeOpaque(tree)
 	shakeTree(tree, now, true)
 	vehicle:applyImpulseFromHitPlant(tree, CrawlerDozer.PUSH_IMPULSE)

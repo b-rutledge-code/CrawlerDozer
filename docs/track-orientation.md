@@ -72,7 +72,7 @@ Do not freeze a compensator script rotate as “plant done” while crawl is ope
 
 - **Body:** `vehicle_CrawlerDozer.fbx`; rotate `0`.
 - **Belts:** unparented straight-rest shoes; `Track_Run` armature-space onto oval; script `90 180 180`; `TRACK_STATIC_AXIS_FORWARD/UP = Y/Z`; `TRACK_STATIC_PLANT_BAKE_DEG = (0, 180, 180)`; `Vehicle_bone` closed sides = INNER oval + `dark`; shoe tips axis-aligned.
-- **Physics:** frozen per `docs/recovery-plan.md`.
+- **Physics:** baseline knobs in `docs/recovery-plan.md`.
 
 Build space: `+X` left, `+Y` forward, `+Z` up (`models/build_dozer.py`).
 
