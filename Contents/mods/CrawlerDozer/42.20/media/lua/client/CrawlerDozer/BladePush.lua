@@ -47,34 +47,20 @@ local function pushOneZombie(vehicle, zed)
 end
 
 local function collectCorpsesInZone(vehicle)
-	local cell = getCell()
-	if not cell then
+	local nearby = CrawlerDozer.getNearbyCorpses(vehicle)
+	if not nearby then
 		return nil
 	end
-	local z = math.floor(vehicle:getZ())
-	local cx = math.floor(vehicle:getX())
-	local cy = math.floor(vehicle:getY())
-	local scan = CrawlerDozer.PROX_SCAN
 	local bodies = {}
 	local seen = {}
-	for dx = -scan, scan do
-		for dy = -scan, scan do
-			local sq = cell:getGridSquare(cx + dx, cy + dy, z)
-			if sq then
-				local statics = sq:getStaticMovingObjects()
-				for i = 0, statics:size() - 1 do
-					local obj = statics:get(i)
-					if instanceof(obj, "IsoDeadBody") then
-						local ox, oy, oz = obj:getX(), obj:getY(), obj:getZ()
-						if CrawlerDozer.inBladePlowZone(vehicle, ox, oy, oz) then
-							local key = string.format("%.2f,%.2f,%.2f", ox, oy, oz)
-							if not seen[key] then
-								seen[key] = true
-								table.insert(bodies, { x = ox, y = oy, z = oz })
-							end
-						end
-					end
-				end
+	for i = 1, #nearby do
+		local obj = nearby[i]
+		local ox, oy, oz = obj:getX(), obj:getY(), obj:getZ()
+		if CrawlerDozer.inBladePlowZone(vehicle, ox, oy, oz) then
+			local key = string.format("%.2f,%.2f,%.2f", ox, oy, oz)
+			if not seen[key] then
+				seen[key] = true
+				table.insert(bodies, { x = ox, y = oy, z = oz })
 			end
 		end
 	end
@@ -125,6 +111,12 @@ function CrawlerDozer.onBladePushTick()
 		end
 	end
 
+	local now = getTimestampMs()
+	-- SP (not isClient): apply every tick. MP: throttle corpse + remote zombie authority.
+	if isClient() and (now - lastRemoteMs) < CrawlerDozer.BLADE_PLOW_REMOTE_MS then
+		return
+	end
+
 	local bodies = nil
 	if corpseWanted then
 		bodies = collectCorpsesInZone(vehicle)
@@ -135,12 +127,6 @@ function CrawlerDozer.onBladePushTick()
 
 	local needAuth = (remote and #remote > 0) or (bodies ~= nil)
 	if not needAuth then
-		return
-	end
-
-	local now = getTimestampMs()
-	-- SP (not isClient): apply every tick. MP: throttle corpse + remote zombie authority.
-	if isClient() and (now - lastRemoteMs) < CrawlerDozer.BLADE_PLOW_REMOTE_MS then
 		return
 	end
 	lastRemoteMs = now

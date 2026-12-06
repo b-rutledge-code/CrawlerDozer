@@ -1,8 +1,10 @@
 -- Driver-only tip-over on the knocked trunk tile. Rotates the tree texture
--- around the stump via ISUIElement.drawTextureAllPoint (screen-space corners).
+-- (trunk plus seasonal canopy layer) around the stump via
+-- ISUIElement.drawTextureAllPoint (screen-space corners).
 
 require "ISUI/ISUIElement"
 require "CrawlerDozer/CrawlerDozerConfig"
+require "CrawlerDozer/CrawlerDozerSound"
 
 CrawlerDozer = CrawlerDozer or {}
 CrawlerDozer.Fx = CrawlerDozer.Fx or {}
@@ -25,6 +27,38 @@ end
 
 local function rotXY(lx, ly, cosA, sinA)
 	return lx * cosA - ly * sinA, lx * sinA + ly * cosA
+end
+
+local function spriteTexture(spriteName)
+	local sprite = spriteName and getSprite(spriteName)
+	if not sprite then
+		return nil
+	end
+	local tex = sprite:getTextureForCurrentFrame(IsoDirections.N)
+	if not tex and sprite.getTextureForFrame then
+		tex = sprite:getTextureForFrame(0, IsoDirections.N)
+	end
+	return tex
+end
+
+-- One tipped layer. left/top/w/h are world pixels relative to the stump pivot.
+local function drawLayer(ui, tex, left, top, w, h, zoom, pivotX, pivotY, cosA, sinA, alpha)
+	local l = left / zoom
+	local t = top / zoom
+	local r = (left + w) / zoom
+	local b = (top + h) / zoom
+	local tlx, tly = rotXY(l, t, cosA, sinA)
+	local trx, tryY = rotXY(r, t, cosA, sinA)
+	local brx, bry = rotXY(r, b, cosA, sinA)
+	local blx, bly = rotXY(l, b, cosA, sinA)
+	ui:drawTextureAllPoint(
+		tex,
+		pivotX + tlx, pivotY + tly,
+		pivotX + trx, pivotY + tryY,
+		pivotX + brx, pivotY + bry,
+		pivotX + blx, pivotY + bly,
+		1, 1, 1, alpha
+	)
 end
 
 local FallOverlay = ISUIElement:derive("CrawlerDozerFallOverlay")
@@ -106,23 +140,15 @@ function FallOverlay:render()
 
 			local pivotX = isoToScreenX(pn, fall.x + 0.5, fall.y + 0.5, fall.z)
 			local pivotY = isoToScreenY(pn, fall.x + 0.5, fall.y + 0.5, fall.z)
-			local w = fall.w / zoom
-			local h = fall.h / zoom
 			local cosA = math.cos(angleRad)
 			local sinA = math.sin(angleRad)
 			-- Stump on pivot (y=0), canopy at -h. Only the tipped quad — no upright twin.
-			local tlx, tly = rotXY(-w * 0.5, -h, cosA, sinA)
-			local trx, tryY = rotXY(w * 0.5, -h, cosA, sinA)
-			local brx, bry = rotXY(w * 0.5, 0, cosA, sinA)
-			local blx, bly = rotXY(-w * 0.5, 0, cosA, sinA)
-			self:drawTextureAllPoint(
-				fall.tex,
-				pivotX + tlx, pivotY + tly,
-				pivotX + trx, pivotY + tryY,
-				pivotX + brx, pivotY + bry,
-				pivotX + blx, pivotY + bly,
-				1, 1, 1, alpha
-			)
+			drawLayer(self, fall.tex, -fall.w * 0.5, -fall.h, fall.w, fall.h,
+				zoom, pivotX, pivotY, cosA, sinA, alpha)
+			if fall.foliage then
+				drawLayer(self, fall.foliage, fall.foliageLeft, fall.foliageTop, fall.foliageW, fall.foliageH,
+					zoom, pivotX, pivotY, cosA, sinA, alpha)
+			end
 			i = i + 1
 		end
 	end
@@ -144,18 +170,13 @@ local function ensureOverlay()
 	overlay:bringToTop()
 end
 
-function CrawlerDozer.Fx.start(spriteName, x, y, z, dirX, dirY)
-	local sprite = spriteName and getSprite(spriteName)
-	if not sprite then
-		return
-	end
-	local tex = sprite:getTextureForCurrentFrame(IsoDirections.N)
-	if not tex and sprite.getTextureForFrame then
-		tex = sprite:getTextureForFrame(0, IsoDirections.N)
-	end
+-- foliageName: the tree's seasonal canopy sprite (IsoTree attachedAnimSprite[0]), or nil.
+function CrawlerDozer.Fx.start(spriteName, x, y, z, dirX, dirY, foliageName)
+	local tex = spriteTexture(spriteName)
 	if not tex then
 		return
 	end
+	local foliage = spriteTexture(foliageName)
 
 	local dx = dirX or 0
 	local dy = dirY or 0
@@ -169,14 +190,16 @@ function CrawlerDozer.Fx.start(spriteName, x, y, z, dirX, dirY)
 	local sx = screenDelta(x, y, z, dx, dy)
 	local tipSign = (sx >= 0) and 1 or -1
 
+	-- Crack, fall, and ground hit; the hit sits FALL_MS into the clip. Plays on
+	-- the dozer's emitter, the same one as the push shake, creak, and snap.
 	local player = getPlayer()
-	if player and player:getEmitter() then
-		player:getEmitter():playSound("FallingTree")
+	if player then
+		CrawlerDozer.Sound.play(player:getVehicle(), CrawlerDozer.SOUND_TREE_FALL, CrawlerDozer.SOUND_TREE_FALL_VOL)
 	end
 
 	ensureOverlay()
 
-	table.insert(active, {
+	local fall = {
 		tex = tex,
 		x = x,
 		y = y,
@@ -185,5 +208,15 @@ function CrawlerDozer.Fx.start(spriteName, x, y, z, dirX, dirY)
 		h = tex:getHeight(),
 		tipSign = tipSign,
 		startMs = getTimestampMs(),
-	})
+	}
+	if foliage then
+		-- Trunk and canopy are trimmed crops of one sprite frame; the difference in
+		-- their crop offsets registers the canopy on the trunk (FBORenderTrees).
+		fall.foliage = foliage
+		fall.foliageLeft = -fall.w * 0.5 + (foliage:getOffsetX() - tex:getOffsetX())
+		fall.foliageTop = -fall.h + (foliage:getOffsetY() - tex:getOffsetY())
+		fall.foliageW = foliage:getWidth()
+		fall.foliageH = foliage:getHeight()
+	end
+	table.insert(active, fall)
 end

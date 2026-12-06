@@ -146,14 +146,15 @@ function CrawlerDozer.Server.pushTree(player, args)
 	}
 end
 
-local function tellDriver(player, spriteName, x, y, z, dirX, dirY)
+local function tellDriver(player, spriteName, foliageName, x, y, z, dirX, dirY)
 	-- Local authority (SP / listen host) draws here; dedicated sends to the driver.
 	if CrawlerDozer.Fx then
-		CrawlerDozer.Fx.start(spriteName, x, y, z, dirX, dirY)
+		CrawlerDozer.Fx.start(spriteName, x, y, z, dirX, dirY, foliageName)
 	end
 	if isServer() then
 		sendServerCommand(player, CrawlerDozer.MODULE, "treeFell", {
 			sprite = spriteName,
+			foliage = foliageName,
 			x = x,
 			y = y,
 			z = z,
@@ -199,6 +200,11 @@ function CrawlerDozer.Server.knockTree(player, args)
 
 	local sprite = tree:getSprite()
 	local spriteName = sprite and sprite:getName() or nil
+	-- Seasonal canopy is the first attached sprite (IsoTree.render foliageTexture).
+	local foliageName = nil
+	if tree:hasAttachedAnimSprites() then
+		foliageName = tree:getAttachedAnimSprite():get(0):getName()
+	end
 	local yield = tree:getLogYield()
 	sq:transmitRemoveItemFromSquare(tree)
 	pushes[args.vehicle] = nil
@@ -211,7 +217,7 @@ function CrawlerDozer.Server.knockTree(player, args)
 		sprite = spriteName,
 		yield = yield,
 	})
-	tellDriver(player, spriteName, args.x, args.y, args.z, args.dirX or 0, args.dirY or 1)
+	tellDriver(player, spriteName, foliageName, args.x, args.y, args.z, args.dirX or 0, args.dirY or 1)
 end
 
 local function squareAlreadyDirt(sq)
@@ -220,6 +226,15 @@ local function squareAlreadyDirt(sq)
 		return false
 	end
 	return floor:getSprite():getName() == CrawlerDozer.DIRT_SPRITE
+end
+
+-- Vanilla shovel soft earth: dirt (incl. grass), gravel, sand, clay.
+local function isSoftEarthSquare(sq)
+	local groundType = ISShovelGroundCursor.GetDirtGravelSand(sq)
+	return groundType == "dirt"
+		or groundType == "gravel"
+		or groundType == "sand"
+		or groundType == "clay"
 end
 
 local function isSmallStone(obj)
@@ -277,6 +292,9 @@ function CrawlerDozer.Server.scrapeSquare(sq)
 		return
 	end
 	if sq:has(IsoFlagType.water) then
+		return
+	end
+	if not isSoftEarthSquare(sq) then
 		return
 	end
 	clearScrapableClutter(sq)
@@ -454,6 +472,30 @@ local function objectProps(obj)
 	return sprite and sprite:getProperties() or nil
 end
 
+-- Plastic outdoor furniture: patio chairs, patio/folding tables, and small plastic patio tables.
+local PLASTIC_OUTDOOR_SPRITES = {
+	furniture_seating_outdoor_01_16 = true,
+	furniture_seating_outdoor_01_17 = true,
+	furniture_seating_outdoor_01_18 = true,
+	furniture_seating_outdoor_01_19 = true,
+	furniture_tables_high_01_44 = true,
+	furniture_tables_high_01_45 = true,
+	furniture_tables_high_01_46 = true,
+	furniture_tables_high_01_47 = true,
+	furniture_tables_high_01_56 = true,
+	furniture_tables_high_01_57 = true,
+	furniture_tables_high_01_58 = true,
+	furniture_tables_high_01_59 = true,
+	furniture_tables_low_01_20 = true,
+	furniture_tables_low_01_21 = true,
+}
+
+local function isPlasticOutdoorProp(obj)
+	local sprite = obj and obj:getSprite()
+	local name = sprite and sprite:getName() or nil
+	return name ~= nil and PLASTIC_OUTDOOR_SPRITES[name] == true
+end
+
 local function isRoadBlockProp(obj)
 	local props = objectProps(obj)
 	if not props then
@@ -465,6 +507,9 @@ local function isRoadBlockProp(obj)
 end
 
 local function isSmashableProp(obj)
+	if isPlasticOutdoorProp(obj) then
+		return true
+	end
 	local props = objectProps(obj)
 	if not props then
 		local sprite = obj and obj:getSprite()
@@ -572,6 +617,7 @@ local function smashPropObject(obj)
 		return
 	end
 	local picnic = isPicnicTableProp(obj)
+	local plastic = isPlasticOutdoorProp(obj)
 	local members = collectSpriteGridObjects(obj)
 	local broken = BrokenFences.getInstance()
 	for i = 1, #members do
@@ -581,8 +627,12 @@ local function smashPropObject(obj)
 			if piece.dumpContentsInSquare then
 				piece:dumpContentsInSquare()
 			end
-			-- Material scrap once per tile (table is multi-sprite).
-			broken:addItems(piece, sq)
+			if plastic then
+				sq:AddWorldInventoryItem("Base.UnusableWood", ZombRandFloat(0.1, 0.9), ZombRandFloat(0.1, 0.9), 0)
+			else
+				-- Material scrap once per tile (table is multi-sprite).
+				broken:addItems(piece, sq)
+			end
 			sq:transmitRemoveItemFromSquare(piece)
 		end
 	end

@@ -22,15 +22,6 @@ local function sendAuth(args)
 end
 
 local function collectTargets(vehicle)
-	local cell = getCell()
-	if not cell then
-		return nil, nil
-	end
-	local z = math.floor(vehicle:getZ())
-	local cx = math.floor(vehicle:getX())
-	local cy = math.floor(vehicle:getY())
-	local bladeUp = CrawlerDozer.bladeUp(vehicle)
-	local scan = bladeUp and CrawlerDozer.CRUSH_SCAN_NOSE or CrawlerDozer.CRUSH_SCAN
 	local zombies = {}
 	local bodies = {}
 	local seenZ = {}
@@ -57,32 +48,28 @@ local function collectTargets(vehicle)
 		end
 	end
 
-	-- Corpses stay on a dedicated static scan (not in the shared zombie cache).
-	for dx = -scan, scan do
-		for dy = -scan, scan do
-			local sq = cell:getGridSquare(cx + dx, cy + dy, z)
-			if sq then
-				local statics = sq:getStaticMovingObjects()
-				for i = 0, statics:size() - 1 do
-					local obj = statics:get(i)
-					if instanceof(obj, "IsoDeadBody") then
-						local ox = obj:getX()
-						local oy = obj:getY()
-						local oz = obj:getZ()
-						if CrawlerDozer.inCrushOrNose(vehicle, ox, oy, oz) then
-							local key = string.format("%.2f,%.2f,%.2f", ox, oy, oz)
-							if not seenB[key] then
-								seenB[key] = true
-								table.insert(bodies, { x = ox, y = oy, z = oz })
-							end
-						end
-					end
+	-- Corpses come from the shared throttled static scan (getNearbyCorpses).
+	local corpses = CrawlerDozer.getNearbyCorpses(vehicle)
+	if corpses then
+		for i = 1, #corpses do
+			local obj = corpses[i]
+			local ox = obj:getX()
+			local oy = obj:getY()
+			local oz = obj:getZ()
+			if CrawlerDozer.inCrushOrNose(vehicle, ox, oy, oz) then
+				local key = string.format("%.2f,%.2f,%.2f", ox, oy, oz)
+				if not seenB[key] then
+					seenB[key] = true
+					table.insert(bodies, { x = ox, y = oy, z = oz })
 				end
 			end
 		end
 	end
 	return zombies, bodies
 end
+
+-- Remove before redefine so reload_lua_file does not stack handlers.
+Events.OnPlayerUpdate.Remove(CrawlerDozer.onCrushPlayerUpdate)
 
 function CrawlerDozer.onCrushPlayerUpdate(player)
 	if not player or player ~= getPlayer() then
@@ -111,5 +98,4 @@ function CrawlerDozer.onCrushPlayerUpdate(player)
 	})
 end
 
-Events.OnPlayerUpdate.Remove(CrawlerDozer.onCrushPlayerUpdate)
 Events.OnPlayerUpdate.Add(CrawlerDozer.onCrushPlayerUpdate)

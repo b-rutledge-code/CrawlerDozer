@@ -5,6 +5,7 @@ local function findDozer(player)
 		return nil
 	end
 	local best, bestD
+	local hooked
 	local px, py = player:getX(), player:getY()
 	local vehicles = cell:getVehicles()
 	if not vehicles then
@@ -16,6 +17,10 @@ local function findDozer(player)
 		end
 		if v:getScript():getName() ~= "CrawlerDozer" then
 			return
+		end
+		local w = CrawlerDozer.winchMod and CrawlerDozer.winchMod(v) or nil
+		if w and w.state == CrawlerDozer.WINCH_STATE_HOOKED and w.targetAnchor then
+			hooked = v
 		end
 		local dx = v:getX() - px
 		local dy = v:getY() - py
@@ -34,7 +39,7 @@ local function findDozer(player)
 			consider(vehicles:get(i))
 		end
 	end
-	return best
+	return hooked or best
 end
 
 local function diagnose(player, v)
@@ -778,6 +783,96 @@ local function registerHooks()
 			CrawlerDozer.Fx.start("e_americanlindenJUMBO_1_0", x, y, z, 1, 0)
 			return { ok = true, x = x, y = y, z = z }
 		end)
+		-- Push-shudder calibration. {kick=, count=, ticks=} fires `count` alternating
+		-- corner kicks on the nearest dozer and records peak hull deflection;
+		-- {read=true} returns the last recording.
+		PzDevMcpHooks.register("CrawlerDozer.shudder_probe", function(payload)
+			payload = payload or {}
+			if payload.read then
+				return { ok = true, probe = CrawlerDozer._shudderProbe }
+			end
+			local player = getPlayer()
+			if not player then
+				return { ok = false, error = "no player" }
+			end
+			local vehicle = player:getVehicle() or findDozer(player)
+			if not CrawlerDozer.isDozer(vehicle) then
+				return { ok = false, error = "no_dozer" }
+			end
+			if not CrawlerDozer.pushShudderKick then
+				return { ok = false, error = "pushShudderKick missing" }
+			end
+			if CrawlerDozer._shudderProbeTick then
+				Events.OnTick.Remove(CrawlerDozer._shudderProbeTick)
+			end
+			-- Session-only overrides of the kick point (tiles forward / sideways).
+			if tonumber(payload.nose) then
+				CrawlerDozer.PUSH_SHUDDER_NOSE = tonumber(payload.nose)
+			end
+			if tonumber(payload.side) then
+				CrawlerDozer.PUSH_SHUDDER_SIDE = tonumber(payload.side)
+			end
+			local kick = tonumber(payload.kick) or CrawlerDozer.PUSH_SHUDDER_KICK
+			local count = tonumber(payload.count) or 1
+			local ticks = tonumber(payload.ticks) or 90
+			local function wrap(d)
+				while d > 180 do
+					d = d - 360
+				end
+				while d < -180 do
+					d = d + 360
+				end
+				return d
+			end
+			local base = {
+				x = vehicle:getX(), y = vehicle:getY(), z = vehicle:getZ(),
+				ax = vehicle:getAngleX(), ay = vehicle:getAngleY(), az = vehicle:getAngleZ(),
+			}
+			local probe = {
+				done = false, kick = kick, count = count, ticks = 0, kicks = 0,
+				base = base, speedKmh = CrawlerDozer.forwardKmh(vehicle),
+				driver = vehicle:getDriver() ~= nil,
+				zMax = 0, zMin = 0, xyMax = 0, axMax = 0, ayMax = 0, azMax = 0, kmhMax = 0, kmhMin = 0,
+			}
+			CrawlerDozer._shudderProbe = probe
+			local side = 1
+			local nextKickMs = 0
+			local function tick()
+				local now = getTimestampMs()
+				if probe.kicks < count and now >= nextKickMs then
+					side = -side
+					CrawlerDozer.pushShudderKick(vehicle, side, kick)
+					probe.kicks = probe.kicks + 1
+					nextKickMs = now + CrawlerDozer.PUSH_SHUDDER_MS
+				end
+				local dz = vehicle:getZ() - base.z
+				if dz > probe.zMax then
+					probe.zMax = dz
+				end
+				if dz < probe.zMin then
+					probe.zMin = dz
+				end
+				local dx, dy = vehicle:getX() - base.x, vehicle:getY() - base.y
+				probe.xyMax = math.max(probe.xyMax, math.sqrt(dx * dx + dy * dy))
+				probe.axMax = math.max(probe.axMax, math.abs(wrap(vehicle:getAngleX() - base.ax)))
+				probe.ayMax = math.max(probe.ayMax, math.abs(wrap(vehicle:getAngleY() - base.ay)))
+				probe.azMax = math.max(probe.azMax, math.abs(wrap(vehicle:getAngleZ() - base.az)))
+				local kmh = CrawlerDozer.forwardKmh(vehicle)
+				probe.kmhMax = math.max(probe.kmhMax, kmh)
+				probe.kmhMin = math.min(probe.kmhMin, kmh)
+				probe.ticks = probe.ticks + 1
+				if probe.ticks >= ticks then
+					probe.done = true
+					probe.endDz = dz
+					probe.endXy = math.sqrt(dx * dx + dy * dy)
+					Events.OnTick.Remove(tick)
+					CrawlerDozer._shudderProbeTick = nil
+				end
+			end
+			CrawlerDozer._shudderProbeTick = tick
+			Events.OnTick.Add(tick)
+			return { ok = true, kick = kick, count = count, ticks = ticks }
+		end)
 		PzDevMcpHooks.register("CrawlerDozer.show_driver_seat", runShowDriverSeat)
 		PzDevMcpHooks.register("CrawlerDozer.reload_vehicles", function(_payload)
 			reloadVehicles()
@@ -1432,6 +1527,366 @@ local function registerHooks()
 					return probe
 				end
 			end
+			if action == "place_truck_bay" then
+				-- Place a closed 3-tile north industry truck bay for rip verification.
+				local cell = getCell()
+				local px = math.floor((payload and tonumber(payload.x)) or player:getX())
+				local py = math.floor((payload and tonumber(payload.y)) or (player:getY() - 2))
+				local pz = math.floor((payload and tonumber(payload.z)) or player:getZ())
+				local north = true
+				if payload and payload.north == false then
+					north = false
+				end
+				local sprites = north
+						and { "industry_trucks_01_35", "industry_trucks_01_36", "industry_trucks_01_37" }
+					or { "industry_trucks_01_32", "industry_trucks_01_33", "industry_trucks_01_34" }
+				local placed = {}
+				for i = 1, #sprites do
+					local x = north and (px + i - 1) or px
+					local y = north and py or (py + i - 1)
+					local sq = cell and cell:getGridSquare(x, y, pz) or nil
+					if not sq then
+						return { ok = false, error = "no square", x = x, y = y, z = pz }
+					end
+					local door = IsoDoor.new(cell, sq, sprites[i], north)
+					sq:AddSpecialObject(door)
+					placed[#placed + 1] = {
+						x = x,
+						y = y,
+						z = pz,
+						sprite = sprites[i],
+						garageIndex = IsoDoor.getGarageDoorIndex(door),
+						isGarage = CrawlerDozer.winchIsGarageDoor and CrawlerDozer.winchIsGarageDoor(door) or nil,
+					}
+				end
+				return { ok = true, action = "place_truck_bay", north = north, placed = placed }
+			end
+			if action == "industry_scan" then
+				local searchR = (payload and tonumber(payload.radius)) or 80
+				local cell = player:getCell()
+				local px, py, pz = player:getX(), player:getY(), math.floor(player:getZ())
+				local hits = {}
+				for x = math.floor(px - searchR), math.ceil(px + searchR) do
+					for y = math.floor(py - searchR), math.ceil(py + searchR) do
+						local sq = cell and cell:getGridSquare(x, y, pz) or nil
+						local objs = sq and sq.getSpecialObjects and sq:getSpecialObjects() or nil
+						if objs then
+							for i = 0, objs:size() - 1 do
+								local obj = objs:get(i)
+								local spr = obj and obj.getSprite and obj:getSprite() or nil
+								local name = spr and spr.getName and spr:getName() or nil
+								if name and string.find(name, "industry_trucks", 1, true) then
+									local idx = IsoDoor.getGarageDoorIndex and IsoDoor.getGarageDoorIndex(obj) or -1
+									hits[#hits + 1] = {
+										x = x,
+										y = y,
+										z = pz,
+										sprite = name,
+										garageIndex = idx,
+										open = obj.IsOpen and obj:IsOpen() or nil,
+										north = obj.getNorth and obj:getNorth() or nil,
+									}
+								end
+							end
+						end
+					end
+				end
+				return { ok = true, action = "industry_scan", count = #hits, hits = hits }
+			end
+			if action == "garage_probe" or action == "garage_scan" or action == "hook_garage" or action == "rip_garage" then
+				local searchR = (payload and tonumber(payload.radius)) or 60
+				local garage, inRange = nil, nil
+				local scanned = {}
+				local seen = {}
+				do
+					local cell = player:getCell()
+					local px, py, pz = player:getX(), player:getY(), math.floor(player:getZ())
+					local bestD
+					for x = math.floor(px - searchR), math.ceil(px + searchR) do
+						for y = math.floor(py - searchR), math.ceil(py + searchR) do
+							local sq = cell and cell:getGridSquare(x, y, pz) or nil
+							local door = sq and CrawlerDozer.winchGarageDoorOnSquare and CrawlerDozer.winchGarageDoorOnSquare(sq) or nil
+							if door then
+								local center, ax, ay = CrawlerDozer.winchGarageDoorCenter(door)
+								center = center or door
+								local csq = center.getSquare and center:getSquare() or sq
+								local north = CrawlerDozer.winchGarageDoorNorth(center)
+								local key = csq:getX() .. "," .. csq:getY() .. "," .. tostring(north)
+								if not seen[key] then
+									seen[key] = true
+									local segs = CrawlerDozer.winchGarageDoorObjects(center) or {}
+									local spr = center.getSprite and center:getSprite()
+									local sprName = spr and spr.getName and spr:getName() or nil
+									scanned[#scanned + 1] = {
+										x = csq:getX(),
+										y = csq:getY(),
+										z = csq:getZ(),
+										north = north,
+										segments = #segs,
+										sprite = sprName,
+										ax = ax,
+										ay = ay,
+										dist = CrawlerDozer.winchDistXY(px, py, ax or (csq:getX() + 0.5), ay or (csq:getY() + 0.5)),
+									}
+									local d = scanned[#scanned].dist
+									if not bestD or d < bestD then
+										garage, bestD = center, d
+										inRange = CrawlerDozer.winchGarageInCableRange and CrawlerDozer.winchGarageInCableRange(dozer, garage) or false
+									end
+								end
+							end
+						end
+					end
+				end
+				table.sort(scanned, function(a, b)
+					return (a.dist or 9999) < (b.dist or 9999)
+				end)
+				if payload and payload.x ~= nil and payload.y ~= nil then
+					local tx = math.floor(tonumber(payload.x) or 0)
+					local ty = math.floor(tonumber(payload.y) or 0)
+					local tz = math.floor(tonumber(payload.z) or player:getZ())
+					local tsq = getCell() and getCell():getGridSquare(tx, ty, tz) or nil
+					local wantNorth = payload.north
+					local picked = tsq and CrawlerDozer.winchGarageDoorOnSquare(tsq, wantNorth) or nil
+					if picked then
+						garage = picked
+						inRange = CrawlerDozer.winchGarageInCableRange and CrawlerDozer.winchGarageInCableRange(dozer, garage) or false
+					end
+				end
+				local center, ax, ay = nil, nil, nil
+				if garage and CrawlerDozer.winchGarageDoorCenter then
+					center, ax, ay = CrawlerDozer.winchGarageDoorCenter(garage)
+					garage = center or garage
+				end
+				local sq = garage and garage.getSquare and garage:getSquare() or nil
+				local segs = garage and CrawlerDozer.winchGarageDoorObjects and CrawlerDozer.winchGarageDoorObjects(garage) or {}
+				local probe = {
+					ok = true,
+					action = action,
+					found = garage ~= nil,
+					inRange = inRange,
+					north = garage and CrawlerDozer.winchGarageDoorNorth and CrawlerDozer.winchGarageDoorNorth(garage) or nil,
+					segments = #segs,
+					hook = ax and { x = ax, y = ay, z = (sq and sq:getZ() or 0) + (CrawlerDozer.WINCH_GARAGE_Z_OFFSET or 0.05) } or nil,
+					square = sq and { x = sq:getX(), y = sq:getY(), z = sq:getZ() } or nil,
+					state = w.state,
+					doors = scanned,
+					doorCount = #scanned,
+				}
+				if action == "garage_probe" or action == "garage_scan" then
+					return probe
+				end
+				if not garage or not sq then
+					probe.ok = false
+					probe.error = "no garage door"
+					return probe
+				end
+				if w.state == CrawlerDozer.WINCH_STATE_STOWED then
+					w.state = CrawlerDozer.WINCH_STATE_CARRYING
+					w.carrierId = CrawlerDozer.playerWinchId(player)
+					w.targetVehicleId = nil
+					w.targetAttachment = nil
+					w.targetAnchor = nil
+					w.reeling = false
+				end
+				local pull = CrawlerDozer.winchGarageDoorPullSideSquare and CrawlerDozer.winchGarageDoorPullSideSquare(garage, dozer:getX(), dozer:getY()) or nil
+				-- Hook must be on foot; exit and stand on the pull-side tile.
+				if player:getVehicle() then
+					player:setVehicle(nil)
+				end
+				if pull then
+					player:setX(pull:getX() + 0.5)
+					player:setY(pull:getY() + 0.5)
+					player:setZ(pull:getZ())
+				else
+					player:setX(ax or (sq:getX() + 0.5))
+					player:setY(ay or (sq:getY() + 0.5))
+					player:setZ(sq:getZ())
+				end
+				w.state = CrawlerDozer.WINCH_STATE_CARRYING
+				w.carrierId = CrawlerDozer.playerWinchId(player)
+				local hx, hy, hz = sq:getX(), sq:getY(), sq:getZ()
+				local north = CrawlerDozer.winchGarageDoorNorth(garage)
+				local function doHook()
+					if CrawlerDozer.Server and CrawlerDozer.Server.hookWinchAnchor then
+						CrawlerDozer.Server.hookWinchAnchor(player, {
+							vehicle = dozer:getId(),
+							x = hx,
+							y = hy,
+							z = hz,
+							north = north,
+						})
+					end
+					return CrawlerDozer.winchMod(dozer)
+				end
+				if action == "hook_garage" then
+					if payload and payload.force == true then
+						-- Dev force: plant dozer on pull side and set hooked state (range/board flaky in MCP).
+						local pull = CrawlerDozer.winchGarageDoorPullSideSquare(garage, dozer:getX(), dozer:getY())
+						local px = (pull and pull:getX() + 0.5) or (ax or (sq:getX() + 0.5))
+						local py = (pull and pull:getY() + 0.5) or (ay or (sq:getY() + 0.5))
+						local pz = (pull and pull:getZ()) or sq:getZ()
+						if dozer.setX then
+							dozer:setX(px + 4)
+							dozer:setY(py)
+							dozer:setZ(pz)
+						end
+						player:setX(px)
+						player:setY(py)
+						player:setZ(pz)
+						local fair = CrawlerDozer.winchFairleadWorld(dozer, Vector3f.new())
+						local cableDist = fair and CrawlerDozer.winchCableDist(dozer, fair, ax, ay) or 8
+						if cableDist > CrawlerDozer.WINCH_MAX_DIST then
+							cableDist = CrawlerDozer.WINCH_MAX_DIST - 0.5
+						end
+						if cableDist < CrawlerDozer.WINCH_TREE_MIN_CABLE then
+							cableDist = CrawlerDozer.WINCH_TREE_MIN_CABLE
+						end
+						w.state = CrawlerDozer.WINCH_STATE_HOOKED
+						w.carrierId = nil
+						w.targetVehicleId = nil
+						w.targetAttachment = nil
+						w.targetAnchor = {
+							x = hx,
+							y = hy,
+							z = hz,
+							north = north,
+							ax = ax,
+							ay = ay,
+						}
+						w.cableLength = cableDist
+						w.reeling = false
+						probe.forcedHook = true
+					else
+						w = doHook()
+					end
+					w = CrawlerDozer.winchMod(dozer)
+					probe.state = w.state
+					probe.targetAnchor = w.targetAnchor
+					probe.ok = w.state == CrawlerDozer.WINCH_STATE_HOOKED and w.targetAnchor ~= nil
+					return probe
+				end
+				if action == "rip_garage" then
+					if (w.state ~= CrawlerDozer.WINCH_STATE_HOOKED or not w.targetAnchor) and payload and payload.force == true then
+						-- Force-hook then rip in one shot (avoids losing the dozer between calls).
+						local pull = CrawlerDozer.winchGarageDoorPullSideSquare(garage, dozer:getX(), dozer:getY())
+						local px = (pull and pull:getX() + 0.5) or (ax or (sq:getX() + 0.5))
+						local py = (pull and pull:getY() + 0.5) or (ay or (sq:getY() + 0.5))
+						local pz = (pull and pull:getZ()) or sq:getZ()
+						if dozer.setX then
+							dozer:setX(px + 4)
+							dozer:setY(py)
+							dozer:setZ(pz)
+						end
+						player:setX(px)
+						player:setY(py)
+						player:setZ(pz)
+						local fair = CrawlerDozer.winchFairleadWorld(dozer, Vector3f.new())
+						local cableDist = fair and CrawlerDozer.winchCableDist(dozer, fair, ax, ay) or 8
+						if cableDist > CrawlerDozer.WINCH_MAX_DIST then
+							cableDist = CrawlerDozer.WINCH_MAX_DIST - 0.5
+						end
+						if cableDist < CrawlerDozer.WINCH_TREE_MIN_CABLE then
+							cableDist = CrawlerDozer.WINCH_TREE_MIN_CABLE
+						end
+						w.state = CrawlerDozer.WINCH_STATE_HOOKED
+						w.carrierId = nil
+						w.targetVehicleId = nil
+						w.targetAttachment = nil
+						w.targetAnchor = {
+							x = hx,
+							y = hy,
+							z = hz,
+							north = north,
+							ax = ax,
+							ay = ay,
+						}
+						w.cableLength = cableDist
+						w.reeling = false
+						probe.forcedHook = true
+					elseif w.state ~= CrawlerDozer.WINCH_STATE_HOOKED or not w.targetAnchor then
+						w = doHook()
+					end
+					if w.state ~= CrawlerDozer.WINCH_STATE_HOOKED or not w.targetAnchor then
+						probe.ok = false
+						probe.error = "not hooked"
+						probe.state = w.state
+						return probe
+					end
+					local a = w.targetAnchor
+					local ripped = false
+					if payload and payload.force == true then
+						-- Dev force: same authority body as ripWinchGarageDoor (boarding is flaky in MCP).
+						local doorSq = (getCell() and getCell():getGridSquare(a.x, a.y, a.z)) or sq
+						local door = CrawlerDozer.winchGarageDoorOnSquare(doorSq, a.north)
+						local segs = door and CrawlerDozer.winchGarageDoorObjects(door) or nil
+						if door and segs and #segs > 0 then
+							local vx, vy = dozer:getX(), dozer:getY()
+							for i = 1, #segs do
+								local segment = segs[i]
+								local scrapSq = CrawlerDozer.winchGarageDoorPullSideSquare(segment, vx, vy)
+								if CrawlerDozer.dropGarageDoorSegmentScrap then
+									CrawlerDozer.dropGarageDoorSegmentScrap(segment, scrapSq or segment:getSquare(), player)
+								end
+							end
+							local soundProps = ISMoveableSpriteProps.new(door:getSprite())
+							soundProps.object = door
+							soundProps:transmitPlaySound(player, "GarageDoorBreak")
+							addSound(
+								player,
+								math.floor(a.ax or (a.x + 0.5)),
+								math.floor(a.ay or (a.y + 0.5)),
+								a.z,
+								CrawlerDozer.WINCH_GARAGE_BREAK_NOISE_RADIUS,
+								100
+							)
+							local toRemove = {}
+							for i = 1, #segs do
+								toRemove[i] = segs[i]
+							end
+							for i = 1, #toRemove do
+								local segment = toRemove[i]
+								local segSq = segment.getSquare and segment:getSquare() or nil
+								if segSq then
+									segSq:transmitRemoveItemFromSquare(segment)
+								end
+							end
+							CrawlerDozer.clearWinchState(dozer)
+							ripped = true
+							probe.forcedRip = true
+							probe.segmentCount = #toRemove
+						end
+					else
+						if player:getVehicle() ~= dozer and ISVehicleMenu and ISVehicleMenu.onEnterAux then
+							ISVehicleMenu.onEnterAux(player, dozer, 0)
+						end
+						if player:getVehicle() == dozer and CrawlerDozer.Server and CrawlerDozer.Server.ripWinchGarageDoor then
+							CrawlerDozer.Server.ripWinchGarageDoor(player, {
+								vehicle = dozer:getId(),
+								x = a.x,
+								y = a.y,
+								z = a.z,
+							})
+							ripped = true
+						end
+					end
+					if not ripped then
+						probe.ok = false
+						probe.error = "board dozer first"
+						probe.state = w.state
+						probe.targetAnchor = w.targetAnchor
+						return probe
+					end
+					local stillSq = (getCell() and getCell():getGridSquare(a.x, a.y, a.z)) or sq
+					local still = CrawlerDozer.winchGarageDoorOnSquare(stillSq, a.north)
+					probe.doorGone = still == nil
+					probe.state = CrawlerDozer.winchState(dozer)
+					probe.ok = still == nil
+					probe.driving = player:getVehicle() == dozer
+					probe.targetAnchor = a
+					return probe
+				end
+			end
 			-- Default: ensure carrying, find nearest anchor, hook.
 			if w.state == CrawlerDozer.WINCH_STATE_STOWED then
 				w.state = CrawlerDozer.WINCH_STATE_CARRYING
@@ -1443,7 +1898,7 @@ local function registerHooks()
 			end
 			local want = payload and payload.kind or nil
 			local kind, obj, reason = CrawlerDozer.findNearestWinchAnchor(dozer, player)
-			if want == "boulder" or want == "tree" or want == "screen" then
+			if want == "boulder" or want == "tree" or want == "screen" or want == "garage" then
 				kind, obj, reason = nil, nil, nil
 				local cell = player:getCell()
 				local px, py, pz = player:getX(), player:getY(), math.floor(player:getZ())

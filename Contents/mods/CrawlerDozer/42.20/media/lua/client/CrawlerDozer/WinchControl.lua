@@ -1,10 +1,10 @@
--- Cat 54 recovery winch: V radial UX, cable render, walk clamp, closed-loop Bullet pull.
+-- Cat 54 recovery winch: vehicle V for grab/stow/hook/reel; right-click for world
+-- anchors; unhook only at the hooked target; cable render, walk clamp, Bullet pull.
 
 require "CrawlerDozer/CrawlerDozerConfig"
 require "CrawlerDozer/DozerImpulse"
 require "Vehicles/ISUI/ISVehicleMenu"
 require "TimedActions/ISBaseTimedAction"
-require "ISUI/ISUIHandler"
 
 CrawlerDozer = CrawlerDozer or {}
 
@@ -116,13 +116,21 @@ function ISWinchAction:isValid()
 	if not self.character or not self.dozer then
 		return false
 	end
-	if self.kind == "grab" or self.kind == "stow" or self.kind == "unhookOutside" then
+	if self.kind == "grab" or self.kind == "stow" then
 		return CrawlerDozer.winchDistToPlayer(self.dozer, self.character) <= CrawlerDozer.WINCH_GRAB_DIST + 0.5
 	end
-	if self.kind == "hook" then
-		return self.target ~= nil
-			and CrawlerDozer.winchDistXY(self.character:getX(), self.character:getY(), self.target:getX(), self.target:getY())
-				<= CrawlerDozer.WINCH_HOOK_DIST + 1.0
+	if self.kind == "hook" or self.kind == "unhookOutside" then
+		if not self.target then
+			return false
+		end
+		if self.kind == "unhookOutside" then
+			local w = CrawlerDozer.winchMod(self.dozer)
+			if not w or w.state ~= CrawlerDozer.WINCH_STATE_HOOKED or w.targetVehicleId ~= self.target:getId() then
+				return false
+			end
+		end
+		return CrawlerDozer.winchDistXY(self.character:getX(), self.character:getY(), self.target:getX(), self.target:getY())
+			<= CrawlerDozer.WINCH_HOOK_DIST + 1.0
 	end
 	if self.kind == "hookAnchor" then
 		local w = CrawlerDozer.winchMod(self.dozer)
@@ -137,7 +145,7 @@ function ISWinchAction:isValid()
 		end
 		local cell = getCell()
 		local sq = cell and cell:getGridSquare(self.anchorX, self.anchorY, self.anchorZ) or nil
-		local kind, obj = CrawlerDozer.winchAnchorOnSquare(sq)
+		local kind, obj = CrawlerDozer.winchAnchorOnSquare(sq, self.anchorNorth)
 		if not kind then
 			return false
 		end
@@ -145,7 +153,14 @@ function ISWinchAction:isValid()
 		if not ok then
 			return false
 		end
-		return CrawlerDozer.winchDistXY(self.character:getX(), self.character:getY(), self.anchorX + 0.5, self.anchorY + 0.5)
+		local hx, hy = self.anchorX + 0.5, self.anchorY + 0.5
+		if kind == "garage" then
+			local _, ax, ay = CrawlerDozer.winchGarageDoorCenter(obj)
+			if ax and ay then
+				hx, hy = ax, ay
+			end
+		end
+		return CrawlerDozer.winchDistXY(self.character:getX(), self.character:getY(), hx, hy)
 			<= CrawlerDozer.WINCH_HOOK_DIST
 	end
 	if self.kind == "smashScreenGlass" then
@@ -177,10 +192,36 @@ function ISWinchAction:isValid()
 			return false
 		end
 		local a = w.targetAnchor
-		if a.x ~= self.anchorX or a.y ~= self.anchorY or a.z ~= self.anchorZ then
+		if a.z ~= self.anchorZ then
 			return false
 		end
-		return CrawlerDozer.winchDistXY(self.character:getX(), self.character:getY(), a.x + 0.5, a.y + 0.5)
+		if a.x ~= self.anchorX or a.y ~= self.anchorY then
+			-- Garage: allow Unhook from any tile of the hooked multi-tile door.
+			if a.north == nil then
+				return false
+			end
+			local cell = getCell()
+			local hookedSq = cell and cell:getGridSquare(a.x, a.y, a.z) or nil
+			local hookedDoor = hookedSq and CrawlerDozer.winchGarageDoorOnSquare(hookedSq, a.north) or nil
+			if not hookedDoor then
+				return false
+			end
+			local segs = CrawlerDozer.winchGarageDoorObjects(hookedDoor)
+			local onDoor = false
+			for i = 1, #segs do
+				local ssq = segs[i]:getSquare()
+				if ssq and ssq:getX() == self.anchorX and ssq:getY() == self.anchorY and ssq:getZ() == self.anchorZ then
+					onDoor = true
+					break
+				end
+			end
+			if not onDoor then
+				return false
+			end
+		end
+		local hx = a.ax or (a.x + 0.5)
+		local hy = a.ay or (a.y + 0.5)
+		return CrawlerDozer.winchDistXY(self.character:getX(), self.character:getY(), hx, hy)
 			<= CrawlerDozer.WINCH_HOOK_DIST
 	end
 	return true
@@ -244,12 +285,16 @@ function ISWinchAction:complete()
 		sendAuth("hookWinch", { vehicle = vid, target = self.target:getId() })
 		halo(self.character, "Winch hooked")
 	elseif self.kind == "hookAnchor" then
-		sendAuth("hookWinchAnchor", {
+		local args = {
 			vehicle = vid,
 			x = self.anchorX,
 			y = self.anchorY,
 			z = self.anchorZ,
-		})
+		}
+		if self.anchorNorth ~= nil then
+			args.north = self.anchorNorth
+		end
+		sendAuth("hookWinchAnchor", args)
 		halo(self.character, "Winch hooked")
 	elseif self.kind == "smashScreenGlass" then
 		sendAuth("smashWinchScreenGlass", {
@@ -277,7 +322,7 @@ function ISWinchAction:getDuration()
 	return 40
 end
 
-function ISWinchAction:new(character, dozer, kind, target, anchorSq)
+function ISWinchAction:new(character, dozer, kind, target, anchorSq, anchorNorth)
 	local o = ISBaseTimedAction.new(self, character)
 	o.dozer = dozer
 	o.kind = kind
@@ -287,12 +332,13 @@ function ISWinchAction:new(character, dozer, kind, target, anchorSq)
 		o.anchorY = anchorSq:getY()
 		o.anchorZ = anchorSq:getZ()
 	end
+	o.anchorNorth = anchorNorth
 	o.maxTime = o:getDuration()
 	return o
 end
 
-local function queueWinchAction(player, dozer, kind, target, anchorSq)
-	ISTimedActionQueue.add(ISWinchAction:new(player, dozer, kind, target, anchorSq))
+local function queueWinchAction(player, dozer, kind, target, anchorSq, anchorNorth)
+	ISTimedActionQueue.add(ISWinchAction:new(player, dozer, kind, target, anchorSq, anchorNorth))
 end
 
 local function walkToScreenExterior(player, dozer, sq)
@@ -320,6 +366,41 @@ local function walkToScreenExterior(player, dozer, sq)
 	return luautils.walkAdj(player, sq, false, excludeList)
 end
 
+local function walkToGaragePullSide(player, dozer, door)
+	if not player or not door then
+		return false, nil, nil
+	end
+	local center = CrawlerDozer.winchGarageDoorCenter(door)
+	if not center then
+		return false, nil, nil
+	end
+	local pull = CrawlerDozer.winchGarageDoorPullSideSquare(center, dozer:getX(), dozer:getY())
+	local csq = center:getSquare()
+	if not pull or not csq then
+		return false, nil, nil
+	end
+	local north = CrawlerDozer.winchGarageDoorNorth(center)
+	if pull.canStand and pull:canStand() then
+		local cur = player:getCurrentSquare()
+		if cur == pull then
+			return true, csq, north
+		end
+		local diffX = math.abs(pull:getX() + 0.5 - player:getX())
+		local diffY = math.abs(pull:getY() + 0.5 - player:getY())
+		if diffX <= 1.6 and diffY <= 1.6 and cur and cur.canReachTo and cur:canReachTo(pull) then
+			return true, csq, north
+		end
+		ISTimedActionQueue.clear(player)
+		ISTimedActionQueue.add(ISWalkToTimedAction:new(player, pull))
+		return true, csq, north
+	end
+	local excludeList = CrawlerDozer.winchAnchorWalkTiles(dozer, csq)
+	if luautils.walkAdj(player, csq, false, excludeList) then
+		return true, csq, north
+	end
+	return false, nil, nil
+end
+
 local function queueAnchorHook(player, dozer, kind, obj)
 	local sq = obj and obj.getSquare and obj:getSquare() or nil
 	if not sq then
@@ -328,6 +409,13 @@ local function queueAnchorHook(player, dozer, kind, obj)
 	if kind == "screen" then
 		if walkToScreenExterior(player, dozer, sq) then
 			queueWinchAction(player, dozer, "hookAnchor", obj, sq)
+		end
+		return
+	end
+	if kind == "garage" then
+		local ok, centerSq, north = walkToGaragePullSide(player, dozer, obj)
+		if ok and centerSq then
+			queueWinchAction(player, dozer, "hookAnchor", obj, centerSq, north)
 		end
 		return
 	end
@@ -358,19 +446,20 @@ local function queueAnchorUnhook(player, dozer, sq, obj)
 		end
 		return
 	end
+	if kind == "garage" or (obj and CrawlerDozer.winchIsGarageDoor(obj)) then
+		local door = obj
+		if not CrawlerDozer.winchIsGarageDoor(door) then
+			door = CrawlerDozer.winchGarageDoorOnSquare(sq)
+		end
+		local ok, centerSq, north = walkToGaragePullSide(player, dozer, door)
+		if ok and centerSq then
+			queueWinchAction(player, dozer, "unhookAnchor", door, centerSq, north)
+		end
+		return
+	end
 	if luautils.walkAdj(player, sq) then
 		queueWinchAction(player, dozer, "unhookAnchor", obj, sq)
 	end
-end
-
-local function winchAnchorLabel(kind)
-	if kind == "boulder" then
-		return "Hook Winch to Boulder"
-	end
-	if kind == "screen" then
-		return "Hook Winch to Security Screen"
-	end
-	return "Hook Winch to Tree"
 end
 
 local function winchAnchorUnavailableTip(kind, reason)
@@ -386,50 +475,13 @@ local function winchAnchorUnavailableTip(kind, reason)
 	if kind == "screen" then
 		return "Security screen is out of winch cable range"
 	end
+	if kind == "garage" then
+		return "Garage door is out of winch cable range"
+	end
 	return "Tree is out of winch cable range"
 end
 
--- Smash / Hook world targets while carrying (screens, trees, boulders).
--- Used from the foot radial and from the vehicle radial when standing near the dozer.
-local function addWinchCarryWorldSlices(menu, player, carrying)
-	if not menu or not player or not carrying then
-		return
-	end
-	-- Wider than hook distance so V at the dozer rear still offers the storefront screen.
-	local screen, glassSmashed = CrawlerDozer.findNearestWinchScreen(carrying, player, 10)
-	if screen and glassSmashed == false then
-		menu:addSlice("Smash Window", getTexture("media/ui/ZoomIn.png"), function()
-			queueSmashScreenGlass(player, carrying, screen)
-		end)
-	elseif screen and glassSmashed then
-		local ok, reason = CrawlerDozer.winchScreenAnchorable(carrying, screen)
-		if ok then
-			menu:addSlice("Hook Winch to Security Screen", getTexture("media/ui/ZoomIn.png"), function()
-				queueAnchorHook(player, carrying, "screen", screen)
-			end)
-		elseif reason == "range" then
-			menu:addSlice("Security screen is out of winch cable range", getTexture("media/ui/ZoomOut.png"), nil)
-		end
-	end
-	local kind, obj, reason = CrawlerDozer.findNearestWinchAnchor(carrying, player)
-	if kind == "screen" then
-		-- Already offered via findNearestWinchScreen above.
-		return
-	end
-	if kind and obj then
-		menu:addSlice(winchAnchorLabel(kind), getTexture("media/ui/ZoomIn.png"), function()
-			queueAnchorHook(player, carrying, kind, obj)
-		end)
-	elseif reason == "small" then
-		menu:addSlice("Tree is too small to anchor winch", getTexture("media/ui/ZoomOut.png"), nil)
-	elseif reason == "range" then
-		menu:addSlice(winchAnchorUnavailableTip(kind, reason), getTexture("media/ui/ZoomOut.png"), nil)
-	elseif reason == "glass" and not screen then
-		menu:addSlice("Smash the glass first", getTexture("media/ui/ZoomOut.png"), nil)
-	end
-end
-
--- --- Radial menu -------------------------------------------------------------------
+-- --- Radial menu (vehicles / dozer only; world anchors use right-click) ------------
 
 local function nearWinch(player, vehicle)
 	local fairDist = CrawlerDozer.winchDistToPlayer(vehicle, player)
@@ -464,19 +516,33 @@ local function addWinchOutsideSlices(menu, player, vehicle)
 						end
 					)
 				end
-				-- Near the dozer, V is the vehicle radial — still offer screen/tree/boulder hooks.
-				addWinchCarryWorldSlices(menu, player, vehicle)
+				-- Near the dozer, V still offers garage-door hooks (walk closes to pull side).
+				local garage, inRange = CrawlerDozer.findNearestWinchGarageDoor(vehicle, player, 10)
+				if garage and inRange then
+					menu:addSlice("Hook Winch to Garage Door", getTexture("media/ui/ZoomIn.png"), function()
+						queueAnchorHook(player, vehicle, "garage", garage)
+					end)
+				elseif garage then
+					menu:addSlice("Garage door is out of winch cable range", getTexture("media/ui/ZoomOut.png"), nil)
+				end
 			end
-		elseif state == CrawlerDozer.WINCH_STATE_HOOKED and near then
+		end
+		return
+	end
+
+	-- Unhook at the hooked target vehicle (not at the dozer).
+	local hookedDozer = CrawlerDozer.findHookedDozerForTarget(vehicle)
+	if hookedDozer then
+		local attach, hitchDist = CrawlerDozer.winchBestHitch(vehicle, player:getX(), player:getY())
+		if attach and hitchDist <= CrawlerDozer.WINCH_HOOK_DIST then
 			menu:addSlice(
 				"Unhook Winch",
 				getTexture("media/ui/ZoomOut.png"),
 				function()
-					queueWinchAction(player, vehicle, "unhookOutside")
+					queueWinchAction(player, hookedDozer, "unhookOutside", vehicle)
 				end
 			)
 		end
-		return
 	end
 
 	local carrying = CrawlerDozer.findCarryingDozer(player)
@@ -563,89 +629,16 @@ local function addWinchInsideSlices(menu, player, vehicle)
 			end
 		)
 	end
-	menu:addSlice(
-		"Unhook Winch",
-		getTexture("media/ui/ZoomOut.png"),
-		function()
-			local liveW = CrawlerDozer.winchMod(vehicle)
-			if liveW and liveW.targetVehicleId then
-				clearPullState(getVehicleById(liveW.targetVehicleId))
-			end
-			sendAuth("unhookWinch", { vehicle = vehicle:getId() })
-			halo(player, "Winch unhooked")
-		end
-	)
-end
-
-local winchKeyClaimed = false
-
-local function winchFootContext(player)
-	if not player or player:isDead() or player:getVehicle() then
-		return false
-	end
-	if ISVehicleMenu.getVehicleToInteractWith(player) then
-		return false
-	end
-	if AnimalContextMenu and AnimalContextMenu.getAnimalToInteractWith and AnimalContextMenu.getAnimalToInteractWith(player) then
-		return false
-	end
-	if CrawlerDozer.findCarryingDozer(player) then
-		return true
-	end
-	local dozer = CrawlerDozer.findAnchoredNear(player)
-	return dozer ~= nil
-end
-
-local function showWinchFootRadial(player)
-	local isPaused = UIManager.getSpeedControls() and UIManager.getSpeedControls():getCurrentGameSpeed() == 0
-	if isPaused then
-		return
-	end
-	local menu = getPlayerRadialMenu(player:getPlayerNum())
-	if not menu then
-		return
-	end
-	menu:clear()
-	local carrying = CrawlerDozer.findCarryingDozer(player)
-	if carrying then
-		menu:addSlice("Stow Winch Line", getTexture("media/ui/ZoomOut.png"), function()
-			queueWinchAction(player, carrying, "stow")
-		end)
-		addWinchCarryWorldSlices(menu, player, carrying)
-	end
-	local anchoredDozer, anchorSq = CrawlerDozer.findAnchoredNear(player)
-	if anchoredDozer and anchorSq then
-		local kind, obj = CrawlerDozer.winchAnchorOnSquare(anchorSq)
-		menu:addSlice("Unhook Winch", getTexture("media/ui/ZoomOut.png"), function()
-			queueAnchorUnhook(player, anchoredDozer, anchorSq, obj)
-		end)
-	end
-	if menu:isEmpty() then
-		return
-	end
-	local playerIndex = player:getPlayerNum()
-	menu:setX(getPlayerScreenLeft(playerIndex) + getPlayerScreenWidth(playerIndex) / 2 - menu:getWidth() / 2)
-	menu:setY(getPlayerScreenTop(playerIndex) + getPlayerScreenHeight(playerIndex) / 2 - menu:getHeight() / 2)
-	menu:addToUIManager()
-	getSoundManager():playUISound("UIVehicleMenuOpen")
-	menu.sounds.undisplay = "UIVehicleMenuClose"
-	if JoypadState.players[playerIndex + 1] then
-		menu:setHideWhenButtonReleased(Joypad.DPadUp)
-		setJoypadFocus(playerIndex, menu)
-		player:setJoypadIgnoreAimUntilCentered(true)
-	end
 end
 
 -- Inject winch slices after the prior radial builder. Persist the base across reloads
--- so hot-reload does not stack wrappers (duplicate Grab/Reel/Unhook slices).
+-- so hot-reload does not stack wrappers (duplicate Grab/Reel slices).
 local function winchShowRadialMenu(playerObj)
-	local menu = getPlayerRadialMenu(playerObj:getPlayerNum())
-	local wasVisible = menu and menu:isReallyVisible()
 	local base = CrawlerDozer._winchRadialBase
 	if base then
 		base(playerObj)
 	end
-	menu = getPlayerRadialMenu(playerObj:getPlayerNum())
+	local menu = getPlayerRadialMenu(playerObj:getPlayerNum())
 	if not menu then
 		return
 	end
@@ -657,11 +650,6 @@ local function winchShowRadialMenu(playerObj)
 	local outside = ISVehicleMenu.getVehicleToInteractWith(playerObj)
 	if outside then
 		addWinchOutsideSlices(menu, playerObj, outside)
-		return
-	end
-	-- Controller path: D-pad up calls showRadialMenu with no vehicle; open winch radial.
-	if not wasVisible and winchFootContext(playerObj) then
-		showWinchFootRadial(playerObj)
 	end
 end
 
@@ -671,66 +659,104 @@ end
 ISVehicleMenu.showRadialMenu = winchShowRadialMenu
 CrawlerDozer._winchShowRadialMenu = winchShowRadialMenu
 
-local function onWinchKeyStartPressed(key)
-	local player = getSpecificPlayer(0)
-	winchKeyClaimed = player
-		and getCore():isKey(KeybindId.VEHICLE_RADIAL_MENU, key)
-		and winchFootContext(player)
-	if not winchKeyClaimed then
-		return
-	end
-	local menu = getPlayerRadialMenu(0)
-	if menu and menu:isReallyVisible() then
-		menu:undisplay()
-	else
-		showWinchFootRadial(player)
-	end
-end
-
-local function onWinchKeyPressed(key)
-	if not winchKeyClaimed then
-		return
-	end
-	if not getCore():isKey(KeybindId.VEHICLE_RADIAL_MENU, key) then
-		return
-	end
-	if getCore():getOptionRadialMenuKeyToggle() then
-		return
-	end
-	local menu = getPlayerRadialMenu(0)
-	if menu and menu:isReallyVisible() then
-		menu:undisplay()
-	end
-end
-
-local function winchToggleUI()
-	if winchKeyClaimed then
-		return
-	end
-	local base = CrawlerDozer._winchToggleUIBase
-	if base then
-		base()
-	end
-end
-
-if not CrawlerDozer._winchToggleUIBase then
-	CrawlerDozer._winchToggleUIBase = ISUIHandler.toggleUI
-end
-ISUIHandler.toggleUI = winchToggleUI
-
+-- Drop foot-V key hijack from older builds (hot-reload / prior session).
 if CrawlerDozer._winchOnKeyStartPressed then
 	Events.OnKeyStartPressed.Remove(CrawlerDozer._winchOnKeyStartPressed)
+	CrawlerDozer._winchOnKeyStartPressed = nil
 end
-CrawlerDozer._winchOnKeyStartPressed = onWinchKeyStartPressed
-Events.OnKeyStartPressed.Add(onWinchKeyStartPressed)
-
 if CrawlerDozer._winchOnKeyPressed then
 	Events.OnKeyPressed.Remove(CrawlerDozer._winchOnKeyPressed)
+	CrawlerDozer._winchOnKeyPressed = nil
 end
-CrawlerDozer._winchOnKeyPressed = onWinchKeyPressed
-Events.OnKeyPressed.Add(onWinchKeyPressed)
+if CrawlerDozer._winchToggleUIBase and ISUIHandler then
+	ISUIHandler.toggleUI = CrawlerDozer._winchToggleUIBase
+	CrawlerDozer._winchToggleUIBase = nil
+end
 
--- --- World-object context menu (precise tree / boulder picker) ---------------------
+-- --- World-object context menu (tree / boulder / screen / garage picker) ----------
+
+-- Vanilla FBO pick only fans ~3 tiles SE of the mouse; tall trunks need more.
+local WINCH_TREE_PICK_FAN = 5
+
+local function addTreePickSeed(seeds, seen, x, y, z)
+	if not x or not y or not z then
+		return
+	end
+	local key = x .. "," .. y .. "," .. z
+	if seen[key] then
+		return
+	end
+	seen[key] = true
+	seeds[#seeds + 1] = { x = x, y = y, z = z }
+end
+
+local function findTreeUnderClick(player, worldobjects)
+	local tree
+	for i = 1, #worldobjects do
+		local obj = worldobjects[i]
+		if instanceof(obj, "IsoTree") then
+			return obj
+		end
+	end
+	for i = 1, #worldobjects do
+		local obj = worldobjects[i]
+		local sq = obj and obj.getSquare and obj:getSquare() or nil
+		if sq and sq.getTree then
+			tree = sq:getTree()
+			if tree then
+				return tree
+			end
+		end
+	end
+	local mx = getMouseXScaled()
+	local my = getMouseYScaled()
+	if IsoObjectPicker and IsoObjectPicker.Instance and IsoObjectPicker.Instance.PickTree then
+		local picked = IsoObjectPicker.Instance:PickTree(mx, my)
+		if instanceof(picked, "IsoTree") then
+			return picked
+		end
+	end
+	local cell = getCell()
+	if not cell or not player then
+		return nil
+	end
+	local z = math.floor(player:getZ())
+	local seeds = {}
+	local seen = {}
+	for i = 1, #worldobjects do
+		local obj = worldobjects[i]
+		local sq = obj and obj.getSquare and obj:getSquare() or nil
+		if sq then
+			addTreePickSeed(seeds, seen, sq:getX(), sq:getY(), sq:getZ())
+		end
+	end
+	addTreePickSeed(
+		seeds,
+		seen,
+		math.floor(screenToIsoX(player:getPlayerNum(), mx, my, z)),
+		math.floor(screenToIsoY(player:getPlayerNum(), mx, my, z)),
+		z
+	)
+	local best
+	local bestScore
+	for s = 1, #seeds do
+		local seed = seeds[s]
+		for dy = 0, WINCH_TREE_PICK_FAN do
+			for dx = 0, WINCH_TREE_PICK_FAN do
+				local sq = cell:getGridSquare(seed.x + dx, seed.y + dy, seed.z)
+				local candidate = sq and sq.getTree and sq:getTree() or nil
+				if candidate then
+					local score = dx + dy
+					if not best or score < bestScore then
+						best = candidate
+						bestScore = score
+					end
+				end
+			end
+		end
+	end
+	return best
+end
 
 local function onFillWinchContextMenu(playerIndex, context, worldobjects, test)
 	local player = getSpecificPlayer(playerIndex)
@@ -738,31 +764,20 @@ local function onFillWinchContextMenu(playerIndex, context, worldobjects, test)
 		return
 	end
 	local carrying = CrawlerDozer.findCarryingDozer(player)
-	local tree
+	local tree = findTreeUnderClick(player, worldobjects)
 	local boulder
 	local screen
+	local garage
 	for i = 1, #worldobjects do
 		local obj = worldobjects[i]
-		if not tree and instanceof(obj, "IsoTree") then
-			tree = obj
-		end
 		if not boulder and obj and obj.isOres and obj:isOres() then
 			boulder = obj
 		end
 		if not screen and CrawlerDozer.winchIsSecurityScreen(obj) then
 			screen = obj
 		end
-	end
-	if not tree then
-		for i = 1, #worldobjects do
-			local obj = worldobjects[i]
-			local sq = obj and obj.getSquare and obj:getSquare() or nil
-			if sq and sq.getTree then
-				tree = sq:getTree()
-				if tree then
-					break
-				end
-			end
+		if not garage and CrawlerDozer.winchIsGarageDoor(obj) then
+			garage = obj
 		end
 	end
 	if not boulder then
@@ -787,6 +802,24 @@ local function onFillWinchContextMenu(playerIndex, context, worldobjects, test)
 					break
 				end
 			end
+		end
+	end
+	if not garage then
+		for i = 1, #worldobjects do
+			local obj = worldobjects[i]
+			local sq = obj and obj.getSquare and obj:getSquare() or nil
+			if sq then
+				garage = CrawlerDozer.winchGarageDoorOnSquare(sq)
+				if garage then
+					break
+				end
+			end
+		end
+	end
+	if garage then
+		local center = CrawlerDozer.winchGarageDoorCenter(garage)
+		if center then
+			garage = center
 		end
 	end
 
@@ -842,6 +875,9 @@ local function onFillWinchContextMenu(playerIndex, context, worldobjects, test)
 	if tryHook("screen", screen, "Hook Winch to Security Screen") then
 		return true
 	end
+	if tryHook("garage", garage, "Hook Winch to Garage Door") then
+		return true
+	end
 	if tryHook("tree", tree, "Hook Winch to Tree") then
 		return true
 	end
@@ -867,6 +903,9 @@ local function onFillWinchContextMenu(playerIndex, context, worldobjects, test)
 		return false
 	end
 	if tryUnhook(screen) then
+		return true
+	end
+	if tryUnhook(garage) then
 		return true
 	end
 	if tryUnhook(tree) then
@@ -1133,29 +1172,220 @@ local function occludeInterval(p0x, p0y, p0z, vx, vy, vz, dx, dy, dz, box)
 	return uMin, uMax
 end
 
-local function visibleSpans(p0, p1, rdx, rdy, rdz, boxes)
-	local spans = { { 0.0, 1.0 } }
-	local vx = p1.lx - p0.lx
-	local vy = p1.ly - p0.ly
-	local vz = p1.lz - p0.lz
+local PHYSICS_FLOOR_M = 2.44949
+local VEHICLE_ORIGIN_Y_BIAS = -0.02
+local VEHICLE_BOX_INSET = 0.03
+local VEHICLE_OCCLUDE_MARGIN = 16.0
+
+local occVehA = Vector3f.new()
+local occVehB = Vector3f.new()
+local vehicleBoxesCache = {}
+
+local function addOccludeBox(boxes, ox, oy, oz, ex, ey, ez, rx, ry, rz)
+	local hx = math.max(0.02, ex * 0.5 - VEHICLE_BOX_INSET)
+	local hy = math.max(0.02, ey * 0.5 - VEHICLE_BOX_INSET)
+	local hz = math.max(0.02, ez * 0.5 - VEHICLE_BOX_INSET)
+	if math.abs(rx) > 0.1 or math.abs(ry) > 0.1 or math.abs(rz) > 0.1 then
+		local rad = math.pi / 180.0
+		local cx, sx = math.cos(rx * rad), math.sin(rx * rad)
+		local cy, sy = math.cos(ry * rad), math.sin(ry * rad)
+		local cz, sz = math.cos(rz * rad), math.sin(rz * rad)
+		-- M = Rx(rx) * Ry(ry) * Rz(rz); rows of M^T = columns of M (vehicle-local -> box-local).
+		boxes[#boxes + 1] = {
+			ox = ox, oy = oy, oz = oz,
+			aabb = { -hx, -hy, -hz, hx, hy, hz },
+			t11 = cy * cz,
+			t12 = cx * sz + sx * sy * cz,
+			t13 = sx * sz - cx * sy * cz,
+			t21 = -cy * sz,
+			t22 = cx * cz - sx * sy * sz,
+			t23 = sx * cz + cx * sy * sz,
+			t31 = sy,
+			t32 = -sx * cy,
+			t33 = cx * cy,
+		}
+	else
+		boxes[#boxes + 1] = {
+			aabb = { ox - hx, oy - hy, oz - hz, ox + hx, oy + hy, oz + hz },
+		}
+	end
+end
+
+local function getVehicleOccludeBoxes(script)
+	if not script then
+		return nil
+	end
+	local name = script:getFullName()
+	local cached = vehicleBoxesCache[name]
+	if cached ~= nil then
+		return cached
+	end
+	local boxes = {}
+	local count = script:getPhysicsShapeCount()
+	if script:hasPhysicsChassisShape() and script:useChassisPhysicsCollision() then
+		local com = script:getCenterOfMassOffset()
+		local ext = script:getPhysicsChassisShape()
+		addOccludeBox(boxes, com:x(), com:y(), com:z(), ext:x(), ext:y(), ext:z(), 0, 0, 0)
+	end
+	for i = 0, count - 1 do
+		local shape = script:getPhysicsShape(i)
+		if shape and shape:getTypeString() == "box" then
+			local off = shape:getOffset()
+			local ext = shape:getExtents()
+			local rot = shape:getRotate()
+			addOccludeBox(boxes, off:x(), off:y(), off:z(), ext:x(), ext:y(), ext:z(), rot:x(), rot:y(), rot:z())
+		end
+	end
+	if #boxes == 0 then
+		local com = script:getCenterOfMassOffset()
+		local ext = script:getExtents()
+		if com and ext then
+			addOccludeBox(boxes, com:x(), com:y(), com:z(), ext:x(), ext:y(), ext:z(), 0, 0, 0)
+		end
+	end
+	vehicleBoxesCache[name] = boxes
+	return boxes
+end
+
+local function subtractInterval(spans, o0, o1)
+	if not o0 or o1 <= o0 + 1e-4 then
+		return spans
+	end
+	local nextSpans = {}
+	for s = 1, #spans do
+		local s0, s1 = spans[s][1], spans[s][2]
+		if o1 <= s0 or o0 >= s1 then
+			nextSpans[#nextSpans + 1] = spans[s]
+		else
+			if o0 > s0 + 1e-4 then
+				nextSpans[#nextSpans + 1] = { s0, o0 }
+			end
+			if o1 < s1 - 1e-4 then
+				nextSpans[#nextSpans + 1] = { o1, s1 }
+			end
+		end
+	end
+	return nextSpans
+end
+
+local function clipSpansByBoxes(spans, p0x, p0y, p0z, vx, vy, vz, rdx, rdy, rdz, boxes)
 	for b = 1, #boxes do
-		local o0, o1 = occludeInterval(p0.lx, p0.ly, p0.lz, vx, vy, vz, rdx, rdy, rdz, boxes[b])
-		if o0 and o1 > o0 + 1e-4 then
-			local nextSpans = {}
-			for s = 1, #spans do
-				local s0, s1 = spans[s][1], spans[s][2]
-				if o1 <= s0 or o0 >= s1 then
-					nextSpans[#nextSpans + 1] = spans[s]
-				else
-					if o0 > s0 + 1e-4 then
-						nextSpans[#nextSpans + 1] = { s0, o0 }
-					end
-					if o1 < s1 - 1e-4 then
-						nextSpans[#nextSpans + 1] = { o1, s1 }
+		local o0, o1 = occludeInterval(p0x, p0y, p0z, vx, vy, vz, rdx, rdy, rdz, boxes[b])
+		spans = subtractInterval(spans, o0, o1)
+		if #spans == 0 then
+			return spans
+		end
+	end
+	return spans
+end
+
+local function clipSpansByVehicleBoxes(spans, p0x, p0y, p0z, vx, vy, vz, rdx, rdy, rdz, boxes)
+	for b = 1, #boxes do
+		local entry = boxes[b]
+		local o0, o1
+		if entry.t11 then
+			local qx = p0x - entry.ox
+			local qy = p0y - entry.oy
+			local qz = p0z - entry.oz
+			o0, o1 = occludeInterval(
+				entry.t11 * qx + entry.t12 * qy + entry.t13 * qz,
+				entry.t21 * qx + entry.t22 * qy + entry.t23 * qz,
+				entry.t31 * qx + entry.t32 * qy + entry.t33 * qz,
+				entry.t11 * vx + entry.t12 * vy + entry.t13 * vz,
+				entry.t21 * vx + entry.t22 * vy + entry.t23 * vz,
+				entry.t31 * vx + entry.t32 * vy + entry.t33 * vz,
+				entry.t11 * rdx + entry.t12 * rdy + entry.t13 * rdz,
+				entry.t21 * rdx + entry.t22 * rdy + entry.t23 * rdz,
+				entry.t31 * rdx + entry.t32 * rdy + entry.t33 * rdz,
+				entry.aabb
+			)
+		else
+			o0, o1 = occludeInterval(p0x, p0y, p0z, vx, vy, vz, rdx, rdy, rdz, entry.aabb)
+		end
+		spans = subtractInterval(spans, o0, o1)
+		if #spans == 0 then
+			return spans
+		end
+	end
+	return spans
+end
+
+local function collectVehicleOccluders(dozer, path, allVehicles)
+	if not allVehicles or #allVehicles <= 1 then
+		return nil
+	end
+	local minX, maxX = path[1].x, path[1].x
+	local minY, maxY = path[1].y, path[1].y
+	for i = 2, #path do
+		local px, py = path[i].x, path[i].y
+		if px < minX then minX = px end
+		if px > maxX then maxX = px end
+		if py < minY then minY = py end
+		if py > maxY then maxY = py end
+	end
+	minX = minX - VEHICLE_OCCLUDE_MARGIN
+	maxX = maxX + VEHICLE_OCCLUDE_MARGIN
+	minY = minY - VEHICLE_OCCLUDE_MARGIN
+	maxY = maxY + VEHICLE_OCCLUDE_MARGIN
+	local dozerZ = dozer:getZ() or 0
+
+	local occluders = nil
+	for i = 1, #allVehicles do
+		local other = allVehicles[i]
+		if other and other ~= dozer then
+			local ox, oy, oz = other:getX(), other:getY(), other:getZ() or 0
+			if math.abs(oz - dozerZ) <= 1.0 and ox >= minX and ox <= maxX and oy >= minY and oy <= maxY then
+				local a = other:getLocalPos(ox, oy, 0, camRayA)
+				local bRay = other:getLocalPos(ox + 3.0, oy + 3.0, 0, camRayB)
+				if a and bRay then
+					local isOtherDozer = CrawlerDozer.isDozer(other)
+					local boxes = isOtherDozer
+						and (CrawlerDozer.bladeUp(other) and OCCLUDE_BOXES_UP or OCCLUDE_BOXES_DOWN)
+						or getVehicleOccludeBoxes(other:getScript())
+					if boxes and #boxes > 0 then
+						occluders = occluders or {}
+						occluders[#occluders + 1] = {
+							vehicle = other,
+							isDozer = isOtherDozer,
+							baseZ = oz,
+							debugZ = isOtherDozer and 0 or other:getDebugZ(),
+							rdx = bRay:x() - a:x(),
+							rdy = isOtherDozer and 1.0 or PHYSICS_FLOOR_M,
+							rdz = bRay:z() - a:z(),
+							boxes = boxes,
+						}
 					end
 				end
 			end
-			spans = nextSpans
+		end
+	end
+	return occluders
+end
+
+local function visibleSpans(p0, p1, rdx, rdy, rdz, boxes, occluders)
+	local spans = { { 0.0, 1.0 } }
+	spans = clipSpansByBoxes(spans, p0.lx, p0.ly, p0.lz, p1.lx - p0.lx, p1.ly - p0.ly, p1.lz - p0.lz, rdx, rdy, rdz, boxes)
+	if #spans == 0 or not occluders then
+		return spans
+	end
+	for i = 1, #occluders do
+		local occ = occluders[i]
+		local other = occ.vehicle
+		local la = other:getLocalPos(p0.x, p0.y, 0, occVehA)
+		local lb = other:getLocalPos(p1.x, p1.y, 0, occVehB)
+		if la and lb then
+			local p0x, p0z = la:x(), la:z()
+			local p1x, p1z = lb:x(), lb:z()
+			local p0y, p1y
+			if occ.isDozer then
+				p0y = p0.z - occ.baseZ
+				p1y = p1.z - occ.baseZ
+				spans = clipSpansByBoxes(spans, p0x, p0y, p0z, p1x - p0x, p1y - p0y, p1z - p0z, occ.rdx, occ.rdy, occ.rdz, occ.boxes)
+			else
+				p0y = (p0.z - occ.debugZ) * PHYSICS_FLOOR_M + VEHICLE_ORIGIN_Y_BIAS
+				p1y = (p1.z - occ.debugZ) * PHYSICS_FLOOR_M + VEHICLE_ORIGIN_Y_BIAS
+				spans = clipSpansByVehicleBoxes(spans, p0x, p0y, p0z, p1x - p0x, p1y - p0y, p1z - p0z, occ.rdx, occ.rdy, occ.rdz, occ.boxes)
+			end
 			if #spans == 0 then
 				return spans
 			end
@@ -1212,7 +1442,7 @@ local function drawCableRibbon(tex, renderer, sx0, sy0, dx, dy, len, p0, p1, hal
 	end
 end
 
-local function drawCablePath(vehicle, path, totalDist)
+local function drawCablePath(vehicle, path, totalDist, allVehicles)
 	if not path or #path < 2 then
 		return
 	end
@@ -1235,6 +1465,7 @@ local function drawCablePath(vehicle, path, totalDist)
 	local rdy = 1.0
 	local rdz = bRay:z() - a:z()
 	local boxes = CrawlerDozer.bladeUp(vehicle) and OCCLUDE_BOXES_UP or OCCLUDE_BOXES_DOWN
+	local occluders = collectVehicleOccluders(vehicle, path, allVehicles)
 
 	local uvStart = 0.0
 	local n = #path
@@ -1247,7 +1478,7 @@ local function drawCablePath(vehicle, path, totalDist)
 		local dy = sy1 - sy0
 		local len = math.sqrt(dx * dx + dy * dy)
 		if len >= 0.5 then
-			local spans = visibleSpans(pa, pb, rdx, rdy, rdz, boxes)
+			local spans = visibleSpans(pa, pb, rdx, rdy, rdz, boxes, occluders)
 			for s = 1, #spans do
 				local u0, u1 = spans[s][1], spans[s][2]
 				if not tex then
@@ -1289,9 +1520,13 @@ local function onPostRender()
 	if not vehicles then
 		return
 	end
+	local allVehicles = {}
 	local it = vehicles:iterator()
 	while it:hasNext() do
-		local vehicle = it:next()
+		allVehicles[#allVehicles + 1] = it:next()
+	end
+	for idx = 1, #allVehicles do
+		local vehicle = allVehicles[idx]
 		if CrawlerDozer.isDozer(vehicle) then
 			local state = CrawlerDozer.winchState(vehicle)
 			if state == CrawlerDozer.WINCH_STATE_CARRYING or state == CrawlerDozer.WINCH_STATE_HOOKED then
@@ -1317,7 +1552,7 @@ local function onPostRender()
 								wrapSides[vid]
 							)
 							wrapSides[vid] = usedSide
-							drawCablePath(vehicle, path, dist)
+							drawCablePath(vehicle, path, dist, allVehicles)
 						end
 					else
 						local w = CrawlerDozer.winchMod(vehicle)
@@ -1333,7 +1568,7 @@ local function onPostRender()
 									wrapSides[vid]
 								)
 								wrapSides[vid] = usedSide
-								drawCablePath(vehicle, path, dist)
+								drawCablePath(vehicle, path, dist, allVehicles)
 							end
 						else
 							local target = w and w.targetVehicleId and getVehicleById(w.targetVehicleId)
@@ -1349,7 +1584,7 @@ local function onPostRender()
 										wrapSides[vid]
 									)
 									wrapSides[vid] = usedSide
-									drawCablePath(vehicle, path, dist)
+									drawCablePath(vehicle, path, dist, allVehicles)
 								end
 							end
 						end
@@ -1600,7 +1835,103 @@ local function releaseDriverWinch(vehicle)
 	end
 end
 
-local function tickScreenRip(player, vehicle, w, kind, obj, tx, ty, tz)
+-- Planted facade rip (security screens + garage doors).
+local RIP_TARGET = {
+	screen = {
+		seconds = function() return CrawlerDozer.WINCH_SCREEN_RIP_SEC or 2.5 end,
+		command = "ripWinchScreen",
+		halo = "Security screen ripped free",
+		strainSound = nil,
+		strainMs = function() return CrawlerDozer.WINCH_SCREEN_STRAIN_MS or 800 end,
+		shake = true,
+	},
+	garage = {
+		seconds = function() return CrawlerDozer.WINCH_GARAGE_RIP_SEC or 3.5 end,
+		command = "ripWinchGarageDoor",
+		halo = "Garage door ripped free",
+		strainSound = "ZombieThumpGarageDoor",
+		strainMs = function() return CrawlerDozer.WINCH_GARAGE_STRAIN_MS or 950 end,
+		shake = true,
+	},
+}
+local lastRipStrainMs = {}
+-- Cached Hit_Door enum stolen once from a live door effect (false = unavailable).
+local hitDoorEffect = nil
+
+local function resolveHitDoorEffect(sampleObj)
+	if hitDoorEffect == false then
+		return nil
+	end
+	if hitDoorEffect ~= nil then
+		return hitDoorEffect
+	end
+	if RenderEffectType and RenderEffectType.Hit_Door then
+		hitDoorEffect = RenderEffectType.Hit_Door
+		return hitDoorEffect
+	end
+	-- RenderEffectType is not Lua-exposed; capture the enum via a one-shot struggle shudder.
+	local player = getPlayer()
+	if not sampleObj or not player or not sampleObj.forceStruggleEffects then
+		hitDoorEffect = false
+		return nil
+	end
+	sampleObj:forceStruggleEffects(player)
+	local oref = sampleObj.getObjectRenderEffects and sampleObj:getObjectRenderEffects() or nil
+	local stolen = oref and oref.type or nil
+	if stolen ~= nil and sampleObj.setRenderEffect then
+		hitDoorEffect = stolen
+		return hitDoorEffect
+	end
+	hitDoorEffect = false
+	return nil
+end
+
+local function shakeFacadeObject(obj)
+	if not obj then
+		return
+	end
+	local effect = resolveHitDoorEffect(obj)
+	if effect and obj.setRenderEffect then
+		obj:setRenderEffect(effect, true)
+		return
+	end
+	-- Fallback: vanilla struggle shudder (also plays a short locked chirp).
+	local player = getPlayer()
+	if player and obj.forceStruggleEffects then
+		obj:forceStruggleEffects(player)
+	end
+end
+
+local function shakeRipTarget(kind, obj)
+	if not obj then
+		return
+	end
+	if kind == "garage" and CrawlerDozer.winchGarageDoorObjects then
+		local segs = CrawlerDozer.winchGarageDoorObjects(obj)
+		if segs and #segs > 0 then
+			local effect = resolveHitDoorEffect(segs[1])
+			if effect then
+				for i = 1, #segs do
+					local seg = segs[i]
+					if seg and seg.setRenderEffect then
+						seg:setRenderEffect(effect, true)
+					end
+				end
+			else
+				-- One segment only so fallback locked chirps do not stack.
+				shakeFacadeObject(segs[1])
+			end
+			return
+		end
+	end
+	shakeFacadeObject(obj)
+end
+
+local function tickRipTarget(player, vehicle, w, kind, obj, tx, ty, tz)
+	local cfg = RIP_TARGET[kind]
+	if not cfg then
+		return true
+	end
 	local fair = CrawlerDozer.winchFairleadWorld(vehicle, fairPos)
 	if not fair then
 		clearWinchHold()
@@ -1615,10 +1946,12 @@ local function tickScreenRip(player, vehicle, w, kind, obj, tx, ty, tz)
 		restoreWinchEngineCut()
 		return true
 	end
+	-- Facade rips never apply winch impulses; leave the hull alone.
+	clearWinchHold()
+	restoreWinchEngineCut()
 	if dist > CrawlerDozer.WINCH_BREAK_DIST then
-		clearWinchHold()
-		restoreWinchEngineCut()
 		screenRipProgress[vid] = nil
+		lastRipStrainMs[vid] = nil
 		sendAuth("unhookWinch", { vehicle = vid })
 		halo(player, "Winch line broke free")
 		return true
@@ -1628,8 +1961,7 @@ local function tickScreenRip(player, vehicle, w, kind, obj, tx, ty, tz)
 		settledWinchVid = vid
 		w.reeling = false
 		screenRipProgress[vid] = 0
-		clearWinchHold()
-		restoreWinchEngineCut()
+		lastRipStrainMs[vid] = nil
 		tautSoftUntilMs = getTimestampMs() + TAUT_SOFT_MS
 		sendAuth("claimWinchAuth", { vehicle = vid })
 		claimedAuthVid = vid
@@ -1637,33 +1969,30 @@ local function tickScreenRip(player, vehicle, w, kind, obj, tx, ty, tz)
 		return true
 	end
 
-	local cableLength = tonumber(w.cableLength) or dist
 	local dt = tickDt()
 	local engineOn = vehicle:isEngineRunning()
-	local softScale = 1.0
 	local nowMs = getTimestampMs()
-	if nowMs < tautSoftUntilMs then
-		softScale = 0.1 + 0.9 * ((TAUT_SOFT_MS - (tautSoftUntilMs - nowMs)) / TAUT_SOFT_MS)
+	-- Keep paid-out length matched to live span so the cable renders without tension physics.
+	local pay = math.max(CrawlerDozer.WINCH_TREE_MIN_CABLE or 2.0, dist)
+	if pay > (CrawlerDozer.WINCH_MAX_DIST or 15) then
+		pay = CrawlerDozer.WINCH_MAX_DIST or 15
+	end
+	if math.abs((tonumber(w.cableLength) or 0) - pay) > 0.05 then
+		w.cableLength = pay
+		if nowMs - lastReelSyncMs > 250 then
+			lastReelSyncMs = nowMs
+			sendAuth("updateCableLength", {
+				vehicle = vid,
+				cableLength = pay,
+				allowPayOut = true,
+				reeling = w.reeling == true,
+			})
+		end
 	end
 
-	local uX, uY = unitXY(tx - fair:x(), ty - fair:y())
-	local mass = vehicle.getFudgedMass and vehicle:getFudgedMass() or vehicle:getMass()
-	vehicle:getForwardVector(forwardScratch)
-	local lat = math.abs(forwardScratch:x() * uY - forwardScratch:z() * uX)
-	local yawScale = math.min(1, lat * 1.25)
-	local leverMul = (CrawlerDozer.WINCH_SELF_YAW_LEVER or 0.30) * yawScale
-	local leverRx = (fair:x() - vehicle:getX()) * leverMul
-	local leverRz = (fair:y() - vehicle:getY()) * leverMul
-
-	vehicle:getLinearVelocity(velScratch)
-	local vAlong = velScratch:x() * uX + velScratch:z() * uY
-	local outwardSpeed = math.max(0, -vAlong)
-
 	if not engineOn then
-		clearWinchHold()
-		restoreWinchEngineCut()
-		restoreSelfReelBrakes(vehicle)
 		screenRipProgress[vid] = 0
+		lastRipStrainMs[vid] = nil
 		if w.reeling then
 			w.reeling = false
 			sendAuth("setWinchReel", { vehicle = vid, reeling = false })
@@ -1671,110 +2000,46 @@ local function tickScreenRip(player, vehicle, w, kind, obj, tx, ty, tz)
 		return true
 	end
 
-	-- Screen rip plants the dozer; never haul toward the grate (that was yanking into the wall).
-	restoreSelfReelBrakes(vehicle)
-
-	local deadband = CrawlerDozer.WINCH_TAUT_DEADBAND or 0.08
-	local taut = dist >= cableLength - deadband
-	local towardSpeed = math.max(0, vAlong)
-
-	local function plantAgainstScreen()
-		-- Oppose motion/tension into the building; leave lateral yaw mild.
-		local plant = mass * (CrawlerDozer.WINCH_DOZER_HOLD_GAIN or 14.0) * (0.55 + towardSpeed * 3.0)
-		plant = math.min(mass * (CrawlerDozer.WINCH_DOZER_HOLD_MAX or 32.0), plant) * softScale
-		if plant >= 0.01 and (uX ~= 0 or uY ~= 0) then
-			setWinchHold(-uX * plant, -uY * plant, -leverRx * 0.25, -leverRz * 0.25)
-		else
-			clearWinchHold()
-		end
-		if vehicle.setBrakingForce then
-			local brake = CrawlerDozer.WINCH_TOW_BRAKE or 10.0
-			local cur = vehicle.getBrakingForce and vehicle:getBrakingForce() or 0
-			if cur < brake * 8 then
-				vehicle:setBrakingForce(brake * 8)
-			end
-		end
-	end
-
 	if w.reeling then
-		restoreWinchEngineCut()
-		plantAgainstScreen()
-
-		-- Shorten until taut against the planted hull; do not chase the dozer into the wall.
-		local newLen = cableLength - (CrawlerDozer.WINCH_SELF_REEL_SPEED or 0.95) * dt
-		local floor = math.max(CrawlerDozer.WINCH_TREE_MIN_CABLE, dist - CrawlerDozer.WINCH_MAX_STRETCH)
-		if newLen < floor then
-			newLen = floor
-		end
-		if newLen > cableLength then
-			newLen = cableLength
-		end
-		cableLength = newLen
-		w.cableLength = newLen
-		taut = dist >= cableLength - deadband
-		if nowMs - lastReelSyncMs > 200 then
-			lastReelSyncMs = nowMs
-			sendAuth("updateCableLength", {
-				vehicle = vid,
-				cableLength = newLen,
-				reeling = true,
-			})
-		end
-
-		if taut then
-			local progress = (screenRipProgress[vid] or 0) + dt
-			screenRipProgress[vid] = progress
-			local need = CrawlerDozer.WINCH_SCREEN_RIP_SEC or 2.5
-			if progress >= need then
-				screenRipProgress[vid] = nil
-				w.reeling = false
-				clearWinchHold()
-				restoreSelfReelBrakes(vehicle)
-				local a = w.targetAnchor
-				sendAuth("ripWinchScreen", {
-					vehicle = vid,
-					x = a and a.x or math.floor(tx),
-					y = a and a.y or math.floor(ty),
-					z = a and a.z or math.floor(tz),
-				})
-				halo(player, "Security screen ripped free")
-				return true
+		-- Timer-only: strain audio / door shudder, then authority rip. No plant / haul.
+		local progress = (screenRipProgress[vid] or 0) + dt
+		screenRipProgress[vid] = progress
+		local strainSound = cfg.strainSound
+		local strainMs = cfg.strainMs and cfg.strainMs() or nil
+		if strainMs then
+			local last = lastRipStrainMs[vid] or 0
+			if nowMs - last >= strainMs then
+				lastRipStrainMs[vid] = nowMs
+				if strainSound then
+					local sm = getSoundManager and getSoundManager() or nil
+					if sm and sm.PlayWorldSoundImpl then
+						sm:PlayWorldSoundImpl(strainSound, false, tx, ty, tz, 0, 20, 1.0, false)
+					end
+				end
+				if cfg.shake then
+					shakeRipTarget(kind, obj)
+				end
 			end
-		else
-			screenRipProgress[vid] = math.max(0, (screenRipProgress[vid] or 0) - dt * 0.5)
+		end
+		local need = cfg.seconds()
+		if progress >= need then
+			screenRipProgress[vid] = nil
+			lastRipStrainMs[vid] = nil
+			w.reeling = false
+			local a = w.targetAnchor
+			sendAuth(cfg.command, {
+				vehicle = vid,
+				x = a and a.x or math.floor(tx),
+				y = a and a.y or math.floor(ty),
+				z = a and a.z or math.floor(tz),
+			})
+			halo(player, cfg.halo)
 		end
 		return true
 	end
 
 	screenRipProgress[vid] = 0
-	if dist > cableLength + deadband then
-		-- Slack→stretch while driving away: normal rope tension toward the hitch.
-		local excess = dist - cableLength
-		local strength = math.min(
-			mass * CrawlerDozer.WINCH_DOZER_HOLD_MAX,
-			mass * CrawlerDozer.WINCH_DOZER_HOLD_GAIN * (excess + outwardSpeed)
-		)
-		if excess <= CrawlerDozer.WINCH_MAX_STRETCH then
-			strength = strength * softScale
-		end
-		if strength >= 0.01 and (uX ~= 0 or uY ~= 0) then
-			setWinchHold(uX * strength, uY * strength, leverRx, leverRz)
-		else
-			clearWinchHold()
-		end
-		if excess > CrawlerDozer.WINCH_MAX_STRETCH and outwardSpeed > 0.15 then
-			cutWinchEngine(vehicle)
-		else
-			restoreWinchEngineCut()
-		end
-	elseif towardSpeed > 0.08 then
-		-- Coasting into the facade on a hooked line: plant, don't feed the wall.
-		plantAgainstScreen()
-		restoreWinchEngineCut()
-	else
-		clearWinchHold()
-		restoreWinchEngineCut()
-	end
+	lastRipStrainMs[vid] = nil
 	return true
 end
 
@@ -1792,8 +2057,8 @@ local function tickWorldAnchor(player, vehicle, w)
 		halo(player, "Winch anchor lost")
 		return true
 	end
-	if kind == "screen" then
-		return tickScreenRip(player, vehicle, w, kind, obj, tx, ty, tz)
+	if kind == "screen" or kind == "garage" then
+		return tickRipTarget(player, vehicle, w, kind, obj, tx, ty, tz)
 	end
 	local fair = CrawlerDozer.winchFairleadWorld(vehicle, fairPos)
 	if not fair then

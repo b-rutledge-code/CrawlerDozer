@@ -118,6 +118,40 @@ local function getForwardIso(vehicle)
 	return forward:x(), forward:z()
 end
 
+-- One rocking kick: up under a front corner and down under the opposite rear corner
+-- (side 1 = front right, -1 = front left). The pair is a pure couple, so the hull
+-- rocks in place and the Bullet speed reading (|linear velocity|) stays at the crawl.
+-- Goes through impulsesFromHitObjects, which sums with the plant-hit drag.
+function CrawlerDozer.pushShudderKick(vehicle, side, kick)
+	local fx, fy = getForwardIso(vehicle)
+	local len = math.sqrt(fx * fx + fy * fy)
+	if len < 0.001 then
+		return
+	end
+	fx, fy = fx / len, fy / len
+	local rx, ry = -fy, fx
+	local nose = CrawlerDozer.PUSH_SHUDDER_NOSE
+	local off = CrawlerDozer.PUSH_SHUDDER_SIDE * side
+	local dx = fx * nose + rx * off
+	local dy = fy * nose + ry * off
+	local cx, cy, cz = vehicle:getX(), vehicle:getY(), vehicle:getZ()
+	local strength = vehicle:getFudgedMass() * kick
+	vehicle:applyImpulseGeneric(cx + dx, cy + dy, cz, 0, 0, 1, strength)
+	vehicle:applyImpulseGeneric(cx - dx, cy - dy, cz, 0, 0, -1, strength)
+end
+
+-- Belts slip and the hull bucks while the blade is loaded against the trunk.
+local function strainAgainstTrunk(vehicle, now)
+	CrawlerDozer.markPushSlip(vehicle, now)
+	if now < (pushLocal.nextShudderMs or 0) then
+		return
+	end
+	pushLocal.nextShudderMs = now + CrawlerDozer.PUSH_SHUDDER_MS
+		+ ZombRand(CrawlerDozer.PUSH_SHUDDER_JITTER_MS + 1)
+	pushLocal.shudderSide = -(pushLocal.shudderSide or 1)
+	CrawlerDozer.pushShudderKick(vehicle, pushLocal.shudderSide, CrawlerDozer.PUSH_SHUDDER_KICK)
+end
+
 local function bladeSquares(vehicle, cell, z)
 	local pos = getBladeWorld(vehicle)
 	if not pos or not cell then
@@ -214,6 +248,7 @@ local function clearPush(vehicle)
 			vehicleId = vehicle:getId()
 		end
 		if vehicleId then
+			CrawlerDozer.clearPushSlip(vehicleId)
 			sendAuth("cancelPush", { vehicle = vehicleId })
 		end
 	end
@@ -330,7 +365,8 @@ local function onTick()
 	local scrapeMoving = speed >= CrawlerDozer.SCRAPE_MIN_SPEED
 	if blade and (now - scrapeMs) >= SCRAPE_INTERVAL_MS then
 		local wantSmash = plowReady and smashMoving
-		local wantScrape = fullyDig and scrapeMoving
+		-- A locked trunk push holds the hull in place; scraping resumes once it rolls again.
+		local wantScrape = fullyDig and scrapeMoving and not pushLocal
 		if wantSmash or wantScrape then
 			scrapeMs = now
 			if wantSmash then
@@ -402,6 +438,7 @@ local function onTick()
 			if pushing then
 				shakeTree(lockedTree, now, false)
 				vehicle:applyImpulseFromHitPlant(lockedTree, CrawlerDozer.PUSH_IMPULSE)
+				strainAgainstTrunk(vehicle, now)
 			end
 		elseif (now - (pushLocal.lastSeenMs or pushLocal.startMs)) > 750 then
 			-- Tree gone long enough → knock succeeded (or something else removed it).
@@ -462,6 +499,7 @@ local function onTick()
 	keepTreeOpaque(tree)
 	shakeTree(tree, now, true)
 	vehicle:applyImpulseFromHitPlant(tree, CrawlerDozer.PUSH_IMPULSE)
+	strainAgainstTrunk(vehicle, now)
 	sendAuth("pushTree", pushArgs(vehicle, fx, fy))
 end
 
@@ -470,7 +508,7 @@ local function onServerCmd(module, command, args)
 		return
 	end
 	if CrawlerDozer.Fx then
-		CrawlerDozer.Fx.start(args.sprite, args.x, args.y, args.z, args.dirX, args.dirY)
+		CrawlerDozer.Fx.start(args.sprite, args.x, args.y, args.z, args.dirX, args.dirY, args.foliage)
 	end
 end
 

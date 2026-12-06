@@ -802,6 +802,22 @@ def build_body(B):
     B.box(-0.27, 0.27, -1.10, -0.55, 1.00, 1.42, "black", skip="z-")
     B.box(-0.27, 0.27, -1.22, -1.10, 1.00, 2.00, "black", skip="z-")
 
+    # Operator controls: twin Cat steering-clutch levers rising from the dash into the driver's
+    # hands, plus D4H right-console blade T-handle & winch quadrant (d4h-forestry-cab-interior.jpg).
+    B.box(-0.26, 0.26, -0.06, 0.02, 1.32, 1.46, "dark")   # dash lever boot housing
+    for s in (1, -1):
+        B.cyl((s * 0.14, -0.03, 1.42), (s * 0.18, -0.28, 1.80), 0.016, 6, "steel",
+              cap0="steel", cap1="steel")
+        B.cyl((s * 0.18, -0.28, 1.80), (s * 0.19, -0.35, 1.96), 0.028, 8, "black",
+              cap0="black", cap1="black")
+    # Right console (+X): lower blade T-handle & aux ball-knob lever (stay below window sightline).
+    B.box(0.56, 0.68, -0.52, -0.38, 1.72, 1.77, "black", skip="z-")
+    B.cyl((0.62, -0.45, 1.77), (0.62, -0.45, 1.94), 0.015, 6, "steel", cap1="steel")
+    B.cyl((0.62, -0.52, 1.94), (0.62, -0.38, 1.96), 0.024, 8, "black", cap0="black", cap1="black")
+    B.box(0.58, 0.68, -0.71, -0.61, 1.72, 1.77, "black", skip="z-")
+    B.cyl((0.63, -0.66, 1.77), (0.63, -0.66, 1.93), 0.014, 6, "steel")
+    B.cyl((0.63, -0.66, 1.93), (0.63, -0.66, 1.99), 0.030, 8, "black", cap0="black", cap1="black")
+
     # Cat 54 towing winch: open yellow case, visible drum, compact fairlead, drawbar.
     # Case envelope ±0.36, y=-2.10..-1.50, z=0.50..0.98; rear throat open for the drum.
     B.box(-0.36, -0.26, -2.10, -1.50, 0.50, 0.98, "yellow", faces={"y-": "winch"})

@@ -108,6 +108,9 @@ function CrawlerDozer.Server.crushZombies(player, args)
 	end
 end
 
+-- Remove before redefine so reload_lua_file does not stack handlers.
+Events.OnClientCommand.Remove(CrawlerDozer.Server.onCrushCommand)
+
 function CrawlerDozer.Server.onCrushCommand(module, command, player, args)
 	if module ~= CrawlerDozer.MODULE or not args then
 		return
@@ -117,5 +120,4 @@ function CrawlerDozer.Server.onCrushCommand(module, command, player, args)
 	end
 end
 
-Events.OnClientCommand.Remove(CrawlerDozer.Server.onCrushCommand)
 Events.OnClientCommand.Add(CrawlerDozer.Server.onCrushCommand)

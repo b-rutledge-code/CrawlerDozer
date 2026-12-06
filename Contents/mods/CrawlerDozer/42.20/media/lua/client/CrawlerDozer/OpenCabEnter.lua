@@ -1,5 +1,9 @@
 -- Open ROPS: left-side entry only, skip enter/exit blocked checks and door open/close.
+-- Skip Bob_SatChairIn / Bob_SatChairOut so the operator snaps between the left step and
+-- seated idle (matching vanilla's invisible-passenger feel with showPassenger = true).
 require "Vehicles/ISUI/ISVehicleMenu"
+require "Vehicles/TimedActions/ISEnterVehicle"
+require "Vehicles/TimedActions/ISExitVehicle"
 require "CrawlerDozer/CrawlerDozerConfig"
 
 CrawlerDozer = CrawlerDozer or {}
@@ -43,12 +47,36 @@ function CrawlerDozer.ensureDoorsClosed(vehicle)
 	return closedAny or stoppedDoor or stoppedBack
 end
 
+-- B42 ModelSlotRenderData anchors seated characters at passenger.z (clamped to floor 0 by
+-- BaseVehicle.getPassengerPositionWorldPos), losing chassis + seat height in the FBO depth buffer.
+-- Restoring the driver's z to their live local elevation (still < floor + 1) fixes front occlusion.
+local WORLD_Z_PER_MODEL_Y = 1.0 / 2.44949
+local _depthVec = Vector3f.new()
+
+local function syncDriverDepthZ(vehicle)
+	local driver = vehicle:getDriver()
+	if not driver then
+		return
+	end
+	local localPos = vehicle:getPassengerLocalPos(0, _depthVec)
+	local localY = localPos and localPos:y() or 0.60
+	local floorZ = math.floor(vehicle:getZ())
+	local zFix = vehicle:getDebugZ() + localY * WORLD_Z_PER_MODEL_Y
+	if zFix < floorZ then
+		zFix = floorZ
+	elseif zFix > floorZ + 0.95 then
+		zFix = floorZ + 0.95
+	end
+	driver:setZ(zFix)
+end
+
 local _clampTick = 0
 local function clampOpenCabDoors()
 	local player = getPlayer()
 	local vehicle = player and player:getVehicle() or nil
-	if vehicle then
+	if vehicle and isDozer(vehicle) then
 		CrawlerDozer.ensureDoorsClosed(vehicle)
+		syncDriverDepthZ(vehicle)
 	end
 	-- Every ~2s, also silence abandoned dozers in the cell (door-ajar chime is range-based).
 	_clampTick = _clampTick + 1
@@ -95,7 +123,86 @@ local function enterOpenCab(playerObj, vehicle, _seat)
 	ISTimedActionQueue.add(ISEnterVehicle:new(playerObj, vehicle, seat))
 end
 
-local vanillaProcessEnter = ISVehicleMenu.processEnter
+local function clearEnterFlags(character)
+	character:ClearVariable("EnterAnimationFinished")
+	character:ClearVariable("bEnteringVehicle")
+end
+
+local function clearExitFlags(character)
+	character:ClearVariable("ExitAnimationFinished")
+	character:ClearVariable("bExitingVehicle")
+end
+
+-- Restore any prior climb-arc wrappers so hot-reload does not leave stale stop/perform hooks.
+if CrawlerDozer._vanillaEnterStop then
+	ISEnterVehicle.stop = CrawlerDozer._vanillaEnterStop
+	CrawlerDozer._vanillaEnterStop = nil
+end
+if CrawlerDozer._vanillaExitStop then
+	ISExitVehicle.stop = CrawlerDozer._vanillaExitStop
+	CrawlerDozer._vanillaExitStop = nil
+end
+if CrawlerDozer._vanillaExitPerform then
+	ISExitVehicle.perform = CrawlerDozer._vanillaExitPerform
+	CrawlerDozer._vanillaExitPerform = nil
+end
+
+CrawlerDozer._vanillaEnterStart = CrawlerDozer._vanillaEnterStart or ISEnterVehicle.start
+function ISEnterVehicle:start()
+	CrawlerDozer._vanillaEnterStart(self)
+	if not isDozer(self.vehicle) then
+		return
+	end
+	if self.vehicle:getCharacter(self.seat) ~= self.character then
+		return
+	end
+	self.vehicle:setCharacterPosition(self.character, self.seat, "inside")
+	syncDriverDepthZ(self.vehicle)
+	clearEnterFlags(self.character)
+	self:forceComplete()
+end
+
+CrawlerDozer._vanillaEnterUpdate = CrawlerDozer._vanillaEnterUpdate or ISEnterVehicle.update
+function ISEnterVehicle:update()
+	if isDozer(self.vehicle) then
+		clearEnterFlags(self.character)
+		self:forceComplete()
+		return
+	end
+	CrawlerDozer._vanillaEnterUpdate(self)
+end
+
+CrawlerDozer._vanillaEnterPerform = CrawlerDozer._vanillaEnterPerform or ISEnterVehicle.perform
+function ISEnterVehicle:perform()
+	CrawlerDozer._vanillaEnterPerform(self)
+	if isDozer(self.vehicle) then
+		syncDriverDepthZ(self.vehicle)
+	end
+end
+
+CrawlerDozer._vanillaExitStart = CrawlerDozer._vanillaExitStart or ISExitVehicle.start
+function ISExitVehicle:start()
+	CrawlerDozer._vanillaExitStart(self)
+	local vehicle = self.character:getVehicle()
+	if not isDozer(vehicle) then
+		return
+	end
+	clearExitFlags(self.character)
+	self:forceComplete()
+end
+
+CrawlerDozer._vanillaExitUpdate = CrawlerDozer._vanillaExitUpdate or ISExitVehicle.update
+function ISExitVehicle:update()
+	local vehicle = self.character:getVehicle()
+	if isDozer(vehicle) then
+		clearExitFlags(self.character)
+		self:forceComplete()
+		return
+	end
+	CrawlerDozer._vanillaExitUpdate(self)
+end
+
+CrawlerDozer._vanillaProcessEnter = CrawlerDozer._vanillaProcessEnter or ISVehicleMenu.processEnter
 function ISVehicleMenu.processEnter(playerObj, vehicle, seat)
 	if isDozer(vehicle) then
 		if not vehicle:isSeatInstalled(0) then
@@ -105,31 +212,31 @@ function ISVehicleMenu.processEnter(playerObj, vehicle, seat)
 		end
 		return
 	end
-	return vanillaProcessEnter(playerObj, vehicle, seat)
+	return CrawlerDozer._vanillaProcessEnter(playerObj, vehicle, seat)
 end
 
-local vanillaProcessEnter2 = ISVehicleMenu.processEnter2
+CrawlerDozer._vanillaProcessEnter2 = CrawlerDozer._vanillaProcessEnter2 or ISVehicleMenu.processEnter2
 function ISVehicleMenu.processEnter2(playerObj, vehicle, seat)
 	if isDozer(vehicle) then
 		return ISVehicleMenu.processEnter(playerObj, vehicle, seat)
 	end
-	return vanillaProcessEnter2(playerObj, vehicle, seat)
+	return CrawlerDozer._vanillaProcessEnter2(playerObj, vehicle, seat)
 end
 
-local vanillaOnEnterAux = ISVehicleMenu.onEnterAux
+CrawlerDozer._vanillaOnEnterAux = CrawlerDozer._vanillaOnEnterAux or ISVehicleMenu.onEnterAux
 function ISVehicleMenu.onEnterAux(playerObj, vehicle, seat)
 	if isDozer(vehicle) then
 		enterOpenCab(playerObj, vehicle, seat)
 		return
 	end
-	return vanillaOnEnterAux(playerObj, vehicle, seat)
+	return CrawlerDozer._vanillaOnEnterAux(playerObj, vehicle, seat)
 end
 
-local vanillaOnExit = ISVehicleMenu.onExit
+CrawlerDozer._vanillaOnExit = CrawlerDozer._vanillaOnExit or ISVehicleMenu.onExit
 function ISVehicleMenu.onExit(playerObj, seatFrom)
 	local vehicle = playerObj:getVehicle()
 	if not isDozer(vehicle) then
-		return vanillaOnExit(playerObj, seatFrom)
+		return CrawlerDozer._vanillaOnExit(playerObj, seatFrom)
 	end
 	local radialMenu = getPlayerRadialMenu(playerObj:getPlayerNum())
 	if radialMenu:isReallyVisible() then
@@ -152,11 +259,11 @@ function ISVehicleMenu.onExit(playerObj, seatFrom)
 	ISTimedActionQueue.add(ISExitVehicle:new(playerObj))
 end
 
-local vanillaOnExitAux = ISVehicleMenu.onExitAux
+CrawlerDozer._vanillaOnExitAux = CrawlerDozer._vanillaOnExitAux or ISVehicleMenu.onExitAux
 function ISVehicleMenu.onExitAux(playerObj, seat)
 	local vehicle = playerObj:getVehicle()
 	if not isDozer(vehicle) then
-		return vanillaOnExitAux(playerObj, seat)
+		return CrawlerDozer._vanillaOnExitAux(playerObj, seat)
 	end
 	ISTimedActionQueue.add(ISExitVehicle:new(playerObj))
 end

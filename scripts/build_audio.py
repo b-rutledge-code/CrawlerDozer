@@ -106,6 +106,20 @@ def equal_power_loop(samples: np.ndarray, rate: int, crossfade_s: float) -> np.n
     return body
 
 
+def eq_track_clatter(samples: np.ndarray, rate: int) -> np.ndarray:
+    """De-mud camera-mic 260-450 Hz hump and lift 600-4000 Hz metallic track clatter."""
+    spec = np.fft.rfft(samples)
+    freqs = np.fft.rfftfreq(len(samples), 1.0 / rate)
+    hp = 1.0 / np.sqrt(1.0 + (160.0 / np.maximum(freqs, 1.0)) ** 4)
+    lp = 1.0 / np.sqrt(1.0 + (freqs / 5200.0) ** 4)
+    log_f = np.log2(np.maximum(freqs, 1.0))
+    dip_db = -11.0 * np.exp(-0.5 * ((log_f - math.log2(340.0)) / 0.45) ** 2)
+    lift_db = 9.0 * np.exp(-0.5 * ((log_f - math.log2(1600.0)) / 0.95) ** 2)
+    gain = hp * lp * (10.0 ** ((dip_db + lift_db) / 20.0))
+    gain[0] = 0.0
+    return np.fft.irfft(spec * gain, n=len(samples))
+
+
 def metrics(samples: np.ndarray) -> tuple[float, float, float]:
     peak = float(np.max(np.abs(samples))) if len(samples) else 0.0
     rms = math.sqrt(float(np.mean(samples * samples))) if len(samples) else 0.0
@@ -123,6 +137,7 @@ def build_one(
     fade_out_s: float = 0.0,
     loop_xfade_s: float | None = None,
     silent_s: float | None = None,
+    transform=None,
 ) -> None:
     if silent_s is not None:
         samples = np.zeros(int(round(silent_s * TARGET_RATE)), dtype=np.float64)
@@ -135,6 +150,8 @@ def build_one(
         samples = slice_s(samples, rate, start_s, end_s)
         src_label = src_rel
 
+    if transform is not None and silent_s is None:
+        samples = transform(samples, rate)
     if fade_in_s or fade_out_s:
         samples = fade(samples, rate, fade_in_s, fade_out_s)
     if target_rms_db is not None and silent_s is None:
@@ -197,8 +214,9 @@ def main() -> int:
     build_one(
         "tracks/track_loop.wav",
         "crawlerdozer_track_loop.ogg",
-        target_rms_db=-21.0,
+        target_rms_db=-20.0,
         loop_xfade_s=0.25,
+        transform=eq_track_clatter,
     )
 
     # Blade
@@ -269,6 +287,28 @@ def main() -> int:
         target_rms_db=-28.0,
         fade_in_s=0.005,
         fade_out_s=0.08,
+    )
+    # Tree fall placeholders. Each clip starts 1.2 s before its ground impact
+    # (master onsets 1.53 s and 2.38 s) so the hit lands as the tip-over ends
+    # (CrawlerDozer.FALL_MS), and ends where the tail drops under -50 dB.
+    # The impact transient sets the level: both clips land on the peak ceiling.
+    build_one(
+        "trees/tree_falling_and_hit_01.wav",
+        "crawlerdozer_tree_fall_01.ogg",
+        start_s=0.33,
+        end_s=3.90,
+        target_rms_db=-24.0,
+        fade_in_s=0.03,
+        fade_out_s=0.50,
+    )
+    build_one(
+        "trees/tree_falling_and_hit_02.wav",
+        "crawlerdozer_tree_fall_02.ogg",
+        start_s=1.18,
+        end_s=4.05,
+        target_rms_db=-24.0,
+        fade_in_s=0.03,
+        fade_out_s=0.50,
     )
 
     print(f"\nWrote OGGs to {OUT}")

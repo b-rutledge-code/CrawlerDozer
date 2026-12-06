@@ -56,6 +56,18 @@ CrawlerDozer.FALL_MS = 1200
 -- applyImpulseFromHitPlant mul. Velocity * this * mass, opposed, once per tick
 -- while the push is held so crawl speed bleeds and the gas has to stay down.
 CrawlerDozer.PUSH_IMPULSE = 0.03
+-- Trunk push track slip: belts and track rumble run at this rate while the hull is jammed.
+CrawlerDozer.PUSH_SLIP_KMH = 3.5
+-- Slip stamp lifetime; the driver refreshes it every pushing tick.
+CrawlerDozer.PUSH_SLIP_HOLD_MS = 250
+-- Trunk push hull shudder: rocking couple (mass mul, applyImpulseGeneric) lifting
+-- alternating front corners, one kick every PUSH_SHUDDER_MS plus 0..PUSH_SHUDDER_JITTER_MS.
+CrawlerDozer.PUSH_SHUDDER_KICK = 0.6
+CrawlerDozer.PUSH_SHUDDER_MS = 130
+CrawlerDozer.PUSH_SHUDDER_JITTER_MS = 90
+-- Kick point in tiles from the hull center: forward, and sideways toward the kicked track.
+CrawlerDozer.PUSH_SHUDDER_NOSE = 0.9
+CrawlerDozer.PUSH_SHUDDER_SIDE = 0.45
 -- Dirt scrape while rolling forward. Separate from the knock band.
 CrawlerDozer.SCRAPE_MIN_SPEED = 0.8
 -- Server drops a push when the driver's updates stop arriving.
@@ -65,7 +77,9 @@ CrawlerDozer.PUSH_CONTACT_HALF = 0.85
 CrawlerDozer.PUSH_CONTACT_SERVER_HALF = 1.35
 -- Blade tip must be this close to the fence edge/center before smash (world units).
 CrawlerDozer.FENCE_CONTACT_HALF = 0.75
-CrawlerDozer.PUSH_REVERSE_KMH = -0.5
+-- Bullet speed is |linear velocity| signed by forward travel, so a jammed hull that
+-- rocks under the push shudder reads about +/-1.3 km/h. The band clears that swing.
+CrawlerDozer.PUSH_REVERSE_KMH = -2.5
 -- Brief grace for Bullet trunk-rebound ticks where CarController momentarily brakes.
 CrawlerDozer.PUSH_GAS_GRACE_MS = 350
 
@@ -103,7 +117,6 @@ CrawlerDozer.CRUSH_SQUISH_INTERVAL_MS = 500
 CrawlerDozer.CRUSH_RAGDOLL_MIN_MS = 1200
 CrawlerDozer.CRUSH_RAGDOLL_MAX_MS = 2500
 CrawlerDozer.CRUSH_FALL_MOD = "crawlerDozerCrushFallAt"
-CrawlerDozer.CRUSH_SCAN = 2
 -- Blade up: nose strip ahead of chassis front (local Z past forward half-extent).
 -- Blade attachment sits past extents (script z 1.20 * model.scale 1.82 ≈ 2.18 world);
 -- depth covers chassis front → past blade tip.
@@ -125,6 +138,8 @@ CrawlerDozer.BLADE_PLOW_STAGGER_MOD = "crawlerDozerPlowStaggerAt"
 CrawlerDozer.BLADE_CORPSE_PLOW_MIN_KMH = 0.2
 -- Shared proximity scan radius (covers crush nose + cab dwell).
 CrawlerDozer.PROX_SCAN = 4
+-- Shared corpse scan refresh (BladePush / ZombieCrush read live positions between scans).
+CrawlerDozer.CORPSE_SCAN_MS = 100
 
 -- Cab dwell meter (open OROPS): upright zeds at cab while slow → pressure → breach.
 CrawlerDozer.DWELL_CLEAR_KMH = 3.0
@@ -228,6 +243,12 @@ CrawlerDozer.WINCH_TREE_CHECK_MS = 1000
 -- Security-screen rip targets (MetalBars + makeWindowInvincible): smash glass, then reel grate off.
 CrawlerDozer.WINCH_SCREEN_Z_OFFSET = 0.55
 CrawlerDozer.WINCH_SCREEN_RIP_SEC = 2.5
+CrawlerDozer.WINCH_SCREEN_STRAIN_MS = 800
+-- Garage-door rip targets (closed multi-tile IsoDoor / IsoThumpable): hook bottom center, reel off.
+CrawlerDozer.WINCH_GARAGE_Z_OFFSET = 0.05
+CrawlerDozer.WINCH_GARAGE_RIP_SEC = 3.5
+CrawlerDozer.WINCH_GARAGE_STRAIN_MS = 950
+CrawlerDozer.WINCH_GARAGE_BREAK_NOISE_RADIUS = 45
 
 -- Custom vehicle audio (file clips + Lua gain/pitch).
 CrawlerDozer.SOUND_ENGINE_LOOP = "CrawlerDozerEngineLoop"
@@ -239,20 +260,23 @@ CrawlerDozer.SOUND_BLADE_LOWER = "CrawlerDozerBladeLower"
 CrawlerDozer.SOUND_TREE_CREAK = "CrawlerDozerTreeCreak"
 CrawlerDozer.SOUND_TREE_SHAKE = "CrawlerDozerTreeShake"
 CrawlerDozer.SOUND_WOOD_SNAP = "CrawlerDozerWoodSnap"
+-- Tip-over clip; its ground impact sits FALL_MS after the clip start.
+CrawlerDozer.SOUND_TREE_FALL = "CrawlerDozerTreeFall"
+CrawlerDozer.SOUND_TREE_FALL_VOL = 1.0
 -- Diesel loop: RPM maps getEngineSpeed() 0..7000 into pitch/volume.
 CrawlerDozer.SOUND_ENGINE_RPM_MAX = 7000
 CrawlerDozer.SOUND_ENGINE_PITCH_IDLE = 0.88
 CrawlerDozer.SOUND_ENGINE_PITCH_PEAK = 1.22
-CrawlerDozer.SOUND_ENGINE_VOL_IDLE = 0.78
-CrawlerDozer.SOUND_ENGINE_VOL_PEAK = 1.0
+CrawlerDozer.SOUND_ENGINE_VOL_IDLE = 0.65
+CrawlerDozer.SOUND_ENGINE_VOL_PEAK = 0.85
 -- Track loop: starts at TRACK_START_KMH, hysteresis release below TRACK_STOP_KMH.
 CrawlerDozer.SOUND_TRACK_START_KMH = 0.3
 CrawlerDozer.SOUND_TRACK_STOP_KMH = 0.25
 CrawlerDozer.SOUND_TRACK_PITCH_MIN = 0.82
 CrawlerDozer.SOUND_TRACK_PITCH_MAX = 1.18
-CrawlerDozer.SOUND_TRACK_VOL_MIN = 0.25
-CrawlerDozer.SOUND_TRACK_VOL_MAX = 0.85
-CrawlerDozer.SOUND_TRACK_VOL_FULL_KMH = 5.0
+CrawlerDozer.SOUND_TRACK_VOL_MIN = 0.45
+CrawlerDozer.SOUND_TRACK_VOL_MAX = 1.0
+CrawlerDozer.SOUND_TRACK_VOL_FULL_KMH = 3.5
 CrawlerDozer.SOUND_SCRAPE_VOL = 0.75
 CrawlerDozer.SOUND_WINCH_VOL = 0.80
 CrawlerDozer.SOUND_BLADE_VOL = 0.90
@@ -563,8 +587,25 @@ function CrawlerDozer.steeringNorm(vehicle)
 	return n
 end
 
+-- vehicleId -> ms until which the belts slip against a jammed trunk push.
+CrawlerDozer._pushSlipUntil = CrawlerDozer._pushSlipUntil or {}
+
+function CrawlerDozer.markPushSlip(vehicle, now)
+	CrawlerDozer._pushSlipUntil[vehicle:getId()] = now + CrawlerDozer.PUSH_SLIP_HOLD_MS
+end
+
+function CrawlerDozer.clearPushSlip(vehicleId)
+	CrawlerDozer._pushSlipUntil[vehicleId] = nil
+end
+
+function CrawlerDozer.pushSlipping(vehicle)
+	local untilMs = CrawlerDozer._pushSlipUntil[vehicle:getId()]
+	return untilMs ~= nil and getTimestampMs() <= untilMs
+end
+
 -- Left/right belt rates (km/h). Positive = forward crawl visual (Fwd* bands).
 -- Positive steer (left): left slows / reverses, right speeds up.
+-- During a trunk push both belts turn at PUSH_SLIP_KMH or faster.
 function CrawlerDozer.trackRatesKmh(vehicle)
 	local speed = CrawlerDozer.forwardKmh(vehicle) or 0
 	local steer = CrawlerDozer.steeringNorm(vehicle)
@@ -573,7 +614,18 @@ function CrawlerDozer.trackRatesKmh(vehicle)
 	if math.abs(speed) < 0.5 and math.abs(steer) > 0.15 then
 		pivot = CrawlerDozer.TRACK_PIVOT_KMH * steer
 	end
-	return speed - half - pivot, speed + half + pivot
+	local left = speed - half - pivot
+	local right = speed + half + pivot
+	if CrawlerDozer.pushSlipping(vehicle) then
+		local slip = CrawlerDozer.PUSH_SLIP_KMH
+		if left < slip then
+			left = slip
+		end
+		if right < slip then
+			right = slip
+		end
+	end
+	return left, right
 end
 
 function CrawlerDozer.isGroundedZombie(chr)
@@ -1004,6 +1056,50 @@ function CrawlerDozer.getNearbyZombies(vehicle)
 	return zombies
 end
 
+local corpseCache = { id = nil, at = nil, bodies = nil }
+
+-- One neighborhood IsoDeadBody scan per vehicle per CORPSE_SCAN_MS (BladePush / ZombieCrush).
+-- Holds body references: callers read live x/y/z and filter by their own zone, so
+-- bodies the blade moves between scans stay current.
+function CrawlerDozer.getNearbyCorpses(vehicle)
+	if not vehicle then
+		return nil
+	end
+	local id = vehicle:getId()
+	local now = getTimestampMs()
+	if corpseCache.id == id and corpseCache.bodies
+		and (now - corpseCache.at) < CrawlerDozer.CORPSE_SCAN_MS
+	then
+		return corpseCache.bodies
+	end
+	local bodies = {}
+	local cell = getCell()
+	if cell then
+		local z = math.floor(vehicle:getZ())
+		local cx = math.floor(vehicle:getX())
+		local cy = math.floor(vehicle:getY())
+		local scan = CrawlerDozer.PROX_SCAN
+		for dx = -scan, scan do
+			for dy = -scan, scan do
+				local sq = cell:getGridSquare(cx + dx, cy + dy, z)
+				if sq then
+					local statics = sq:getStaticMovingObjects()
+					for i = 0, statics:size() - 1 do
+						local obj = statics:get(i)
+						if instanceof(obj, "IsoDeadBody") then
+							table.insert(bodies, obj)
+						end
+					end
+				end
+			end
+		end
+	end
+	corpseCache.id = id
+	corpseCache.at = now
+	corpseCache.bodies = bodies
+	return bodies
+end
+
 -- Separate scratches: fairlead + hitch must not share a Vector3f (aliasing
 -- made hookWinch measure a bogus ~19-tile wrapped path and reject the hook).
 local winchFairleadScratch = Vector3f.new()
@@ -1291,6 +1387,154 @@ function CrawlerDozer.winchIsSecurityScreen(obj)
 	return material == "MetalBars"
 end
 
+function CrawlerDozer.winchIsGarageDoor(obj)
+	if not obj then
+		return false
+	end
+	if IsoDoor.getGarageDoorIndex(obj) == -1 then
+		return false
+	end
+	if obj.IsOpen and obj:IsOpen() then
+		return false
+	end
+	return true
+end
+
+function CrawlerDozer.winchGarageDoorNorth(obj)
+	if not obj then
+		return nil
+	end
+	if obj.getNorth then
+		return obj:getNorth()
+	end
+	return nil
+end
+
+function CrawlerDozer.winchGarageDoorOnSquare(sq, north)
+	if not sq or not sq.getSpecialObjects then
+		return nil
+	end
+	local specials = sq:getSpecialObjects()
+	for i = 0, specials:size() - 1 do
+		local obj = specials:get(i)
+		if CrawlerDozer.winchIsGarageDoor(obj) then
+			if north == nil then
+				return obj
+			end
+			local doorNorth = CrawlerDozer.winchGarageDoorNorth(obj)
+			if doorNorth == north then
+				return obj
+			end
+		end
+	end
+	return nil
+end
+
+function CrawlerDozer.winchGarageDoorObjects(door)
+	return buildUtil.getGarageDoorObjects(door)
+end
+
+-- Adjacent tile on the dozer/player side of the door plane (never the vanishing door tile).
+function CrawlerDozer.winchGarageDoorPullSideSquare(door, refX, refY)
+	if not door or refX == nil or refY == nil then
+		return nil
+	end
+	local sq = door.getSquare and door:getSquare() or nil
+	if not sq then
+		return nil
+	end
+	local north = CrawlerDozer.winchGarageDoorNorth(door)
+	local sx, sy = sq:getX(), sq:getY()
+	if north then
+		-- North-edge door plane at y = sy.
+		if refY < sy then
+			return sq:getAdjacentSquare(IsoDirections.N)
+		end
+		return sq:getAdjacentSquare(IsoDirections.S)
+	end
+	-- West-edge door plane at x = sx.
+	if refX < sx then
+		return sq:getAdjacentSquare(IsoDirections.W)
+	end
+	return sq:getAdjacentSquare(IsoDirections.E)
+end
+
+-- Center segment + bottom-center hook point of the whole multi-tile door.
+-- Returns centerSegment, ax, ay.
+function CrawlerDozer.winchGarageDoorCenter(door)
+	if not door then
+		return nil, nil, nil
+	end
+	local segs = CrawlerDozer.winchGarageDoorObjects(door)
+	if not segs or #segs < 1 then
+		return nil, nil, nil
+	end
+	local north = CrawlerDozer.winchGarageDoorNorth(door)
+	local minX, maxX = math.huge, -math.huge
+	local minY, maxY = math.huge, -math.huge
+	for i = 1, #segs do
+		local s = segs[i]:getSquare()
+		if s then
+			local x, y = s:getX(), s:getY()
+			if x < minX then minX = x end
+			if x > maxX then maxX = x end
+			if y < minY then minY = y end
+			if y > maxY then maxY = y end
+		end
+	end
+	if minX == math.huge then
+		return nil, nil, nil
+	end
+	local ax, ay
+	if north then
+		ax = (minX + maxX + 1) / 2
+		ay = minY
+	else
+		ax = minX
+		ay = (minY + maxY + 1) / 2
+	end
+	local centerSeg = segs[1]
+	local bestKey = math.huge
+	for i = 1, #segs do
+		local s = segs[i]:getSquare()
+		if s then
+			local sx, sy = s:getX(), s:getY()
+			local contains = false
+			if north then
+				contains = sy == ay and ax >= sx and ax <= (sx + 1)
+			else
+				contains = sx == ax and ay >= sy and ay <= (sy + 1)
+			end
+			if contains then
+				local key = north and sx or sy
+				if key < bestKey then
+					bestKey = key
+					centerSeg = segs[i]
+				end
+			end
+		end
+	end
+	return centerSeg, ax, ay
+end
+
+-- Vanilla Disassemble scrap for one garage-door tile (MetalPlates profile when Material blank).
+function CrawlerDozer.dropGarageDoorSegmentScrap(segment, scrapSq, character)
+	if not segment or not scrapSq then
+		return 0
+	end
+	local props = ISMoveableSpriteProps.new(segment:getSprite())
+	props.object = segment
+	if not props.material then
+		props.material = "MetalPlates"
+		props.material2 = "MetalPlates"
+	end
+	local items = props:getScrapItemsList(character)
+	if not items then
+		return 0
+	end
+	return props:addAllScrapItemsToSquare(scrapSq, items)
+end
+
 -- Drop vanilla MetalBars scrap yields on a square (same table / chance math as torch deconstruct).
 function CrawlerDozer.dropMetalBarsScrap(square, character)
 	if not square or not square.AddWorldInventoryItem then
@@ -1455,13 +1699,17 @@ function CrawlerDozer.winchScreenInteriorWalkExclude(sq, excludeList)
 	return excludeList
 end
 
-function CrawlerDozer.winchAnchorOnSquare(sq)
+function CrawlerDozer.winchAnchorOnSquare(sq, north)
 	if not sq then
 		return nil, nil
 	end
 	local screen = CrawlerDozer.winchSecurityScreenOnSquare(sq)
 	if screen then
 		return "screen", screen
+	end
+	local garage = CrawlerDozer.winchGarageDoorOnSquare(sq, north)
+	if garage then
+		return "garage", garage
 	end
 	local tree = sq.getTree and sq:getTree() or nil
 	if tree then
@@ -1487,12 +1735,26 @@ function CrawlerDozer.winchAnchor(w)
 	if not sq then
 		return false, nil, nil, nil, nil, nil
 	end
+	-- Garage hooks store north + bottom-center (ax, ay); resolve with that preference.
+	if a.north ~= nil then
+		local door = CrawlerDozer.winchGarageDoorOnSquare(sq, a.north)
+		local ax = a.ax or (a.x + 0.5)
+		local ay = a.ay or (a.y + 0.5)
+		local tz = a.z + CrawlerDozer.WINCH_GARAGE_Z_OFFSET
+		return true, "garage", door, ax, ay, tz
+	end
 	local kind, obj = CrawlerDozer.winchAnchorOnSquare(sq)
 	local zOff = CrawlerDozer.WINCH_TREE_Z_OFFSET
 	if kind == "boulder" then
 		zOff = CrawlerDozer.WINCH_BOULDER_Z_OFFSET
 	elseif kind == "screen" then
 		zOff = CrawlerDozer.WINCH_SCREEN_Z_OFFSET
+	elseif kind == "garage" then
+		local _, ax, ay = CrawlerDozer.winchGarageDoorCenter(obj)
+		if ax and ay then
+			return true, kind, obj, ax, ay, a.z + CrawlerDozer.WINCH_GARAGE_Z_OFFSET
+		end
+		zOff = CrawlerDozer.WINCH_GARAGE_Z_OFFSET
 	end
 	return true, kind, obj, a.x + 0.5, a.y + 0.5, a.z + zOff
 end
@@ -1516,8 +1778,24 @@ function CrawlerDozer.findHookedDozerForAnchor(sq)
 		if CrawlerDozer.isDozer(vehicle) and CrawlerDozer.winchState(vehicle) == CrawlerDozer.WINCH_STATE_HOOKED then
 			local w = CrawlerDozer.winchMod(vehicle)
 			local a = w and w.targetAnchor
-			if a and a.x == sx and a.y == sy and a.z == sz then
-				return vehicle
+			if a and a.z == sz then
+				if a.x == sx and a.y == sy then
+					return vehicle
+				end
+				-- Garage: Unhook from any tile of the hooked multi-tile door.
+				if a.north ~= nil then
+					local hookedSq = cell:getGridSquare(a.x, a.y, a.z)
+					local hookedDoor = hookedSq and CrawlerDozer.winchGarageDoorOnSquare(hookedSq, a.north) or nil
+					if hookedDoor then
+						local segs = CrawlerDozer.winchGarageDoorObjects(hookedDoor)
+						for i = 1, #segs do
+							local ssq = segs[i]:getSquare()
+							if ssq and ssq:getX() == sx and ssq:getY() == sy and ssq:getZ() == sz then
+								return vehicle
+							end
+						end
+					end
+				end
 			end
 		end
 	end
@@ -1647,6 +1925,43 @@ function CrawlerDozer.winchScreenAnchorable(dozer, screen)
 	return true, nil
 end
 
+function CrawlerDozer.winchGarageInCableRange(dozer, door)
+	if not dozer or not door then
+		return false
+	end
+	local center, ax, ay = CrawlerDozer.winchGarageDoorCenter(door)
+	if not center or ax == nil or ay == nil then
+		return false
+	end
+	local fair = CrawlerDozer.winchFairleadWorld(dozer, winchFairleadScratch)
+	if not fair then
+		return false
+	end
+	local cableDist = CrawlerDozer.winchCableDist(dozer, fair, ax, ay)
+	if cableDist > CrawlerDozer.WINCH_MAX_DIST then
+		return false
+	end
+	local pull = CrawlerDozer.winchGarageDoorPullSideSquare(center, dozer:getX(), dozer:getY())
+	if not pull then
+		return false
+	end
+	local _, anyInRange = CrawlerDozer.winchAnchorWalkTiles(dozer, center:getSquare())
+	return anyInRange
+end
+
+function CrawlerDozer.winchGarageAnchorable(dozer, door)
+	if not dozer or not door then
+		return false, "range"
+	end
+	if not CrawlerDozer.winchIsGarageDoor(door) then
+		return false, "range"
+	end
+	if not CrawlerDozer.winchGarageInCableRange(dozer, door) then
+		return false, "range"
+	end
+	return true, nil
+end
+
 function CrawlerDozer.winchAnchorable(dozer, kind, obj)
 	if kind == "tree" then
 		return CrawlerDozer.winchTreeAnchorable(dozer, obj)
@@ -1656,6 +1971,9 @@ function CrawlerDozer.winchAnchorable(dozer, kind, obj)
 	end
 	if kind == "screen" then
 		return CrawlerDozer.winchScreenAnchorable(dozer, obj)
+	end
+	if kind == "garage" then
+		return CrawlerDozer.winchGarageAnchorable(dozer, obj)
 	end
 	return false, "range"
 end
@@ -1771,6 +2089,51 @@ function CrawlerDozer.findNearestWinchScreen(dozer, player, maxDist)
 	return bestObj, bestSmashed
 end
 
+-- Nearest closed garage door in cable range (any tile of a multi-tile door).
+-- Returns the center segment so hooks always attach at bottom center.
+-- maxDist defaults to hook distance; radial discovery may pass a wider search.
+function CrawlerDozer.findNearestWinchGarageDoor(dozer, player, maxDist)
+	if not dozer or not player then
+		return nil, nil
+	end
+	local cell = player:getCell()
+	if not cell then
+		return nil, nil
+	end
+	local pz = math.floor(player:getZ())
+	local px, py = player:getX(), player:getY()
+	local hookDist = maxDist or CrawlerDozer.WINCH_HOOK_DIST
+	local bestDoor, bestD, bestInRange
+	local seen = {}
+	local ix0 = math.floor(px - hookDist)
+	local ix1 = math.ceil(px + hookDist)
+	local iy0 = math.floor(py - hookDist)
+	local iy1 = math.ceil(py + hookDist)
+	for x = ix0, ix1 do
+		for y = iy0, iy1 do
+			local cx, cy = x + 0.5, y + 0.5
+			local d = CrawlerDozer.winchDistXY(px, py, cx, cy)
+			if d <= hookDist then
+				local sq = cell:getGridSquare(x, y, pz)
+				local door = sq and CrawlerDozer.winchGarageDoorOnSquare(sq) or nil
+				if door then
+					local center = CrawlerDozer.winchGarageDoorCenter(door)
+					local csq = center and center:getSquare() or nil
+					local key = csq and (csq:getX() .. "," .. csq:getY() .. "," .. tostring(CrawlerDozer.winchGarageDoorNorth(door))) or nil
+					if key and not seen[key] then
+						seen[key] = true
+						local inRange = CrawlerDozer.winchGarageInCableRange(dozer, door)
+						if not bestD or d < bestD then
+							bestDoor, bestD, bestInRange = center or door, d, inRange
+						end
+					end
+				end
+			end
+		end
+	end
+	return bestDoor, bestInRange
+end
+
 function CrawlerDozer.findAnchoredNear(player)
 	if not player then
 		return nil, nil
@@ -1792,7 +2155,9 @@ function CrawlerDozer.findAnchoredNear(player)
 			local w = CrawlerDozer.winchMod(vehicle)
 			local a = w and w.targetAnchor
 			if a then
-				local d = CrawlerDozer.winchDistXY(px, py, a.x + 0.5, a.y + 0.5)
+				local hx = a.ax or (a.x + 0.5)
+				local hy = a.ay or (a.y + 0.5)
+				local d = CrawlerDozer.winchDistXY(px, py, hx, hy)
 				if d <= hookDist and math.floor(player:getZ()) == a.z then
 					local sq = cell:getGridSquare(a.x, a.y, a.z)
 					if sq then

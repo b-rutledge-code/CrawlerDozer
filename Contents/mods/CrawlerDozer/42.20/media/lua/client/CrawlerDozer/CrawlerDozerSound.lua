@@ -267,6 +267,7 @@ local function updateScrape(vehicle, st)
 	local wanted = vehicle:isEngineRunning()
 		and CrawlerDozer.bladeFullyDig(vehicle)
 		and CrawlerDozer.forwardKmh(vehicle) >= CrawlerDozer.SCRAPE_MIN_SPEED
+		and not CrawlerDozer.pushSlipping(vehicle)
 	if not wanted then
 		stopNamed(vehicle, st, "scrape")
 		return

@@ -174,7 +174,7 @@ module Base
 			showPassenger = true,
 			position inside
 			{
-				offset = 0.0000 0.4800 -0.3000,
+				offset = 0.0000 0.4800 -0.3600,
 				rotate = 0.0000 0.0000 0.0000,
 			}
 			position outside

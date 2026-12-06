@@ -105,6 +105,9 @@ function CrawlerDozer.Server.pushBlade(player, args)
 	end
 end
 
+-- Remove before redefine so reload_lua_file does not stack handlers.
+Events.OnClientCommand.Remove(CrawlerDozer.Server.onBladePushCommand)
+
 function CrawlerDozer.Server.onBladePushCommand(module, command, player, args)
 	if module ~= CrawlerDozer.MODULE or not args then
 		return
@@ -114,5 +117,4 @@ function CrawlerDozer.Server.onBladePushCommand(module, command, player, args)
 	end
 end
 
-Events.OnClientCommand.Remove(CrawlerDozer.Server.onBladePushCommand)
 Events.OnClientCommand.Add(CrawlerDozer.Server.onBladePushCommand)

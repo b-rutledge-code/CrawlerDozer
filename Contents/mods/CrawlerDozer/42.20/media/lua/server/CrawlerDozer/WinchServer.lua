@@ -23,7 +23,17 @@ local function playerNearAnchor(player, anchor)
 	if not player or not anchor then
 		return false
 	end
-	return CrawlerDozer.winchDistXY(player:getX(), player:getY(), anchor.x + 0.5, anchor.y + 0.5)
+	local ax = anchor.ax or (anchor.x + 0.5)
+	local ay = anchor.ay or (anchor.y + 0.5)
+	return CrawlerDozer.winchDistXY(player:getX(), player:getY(), ax, ay)
+		<= CrawlerDozer.WINCH_HOOK_DIST
+end
+
+local function playerNearTargetVehicle(player, target)
+	if not player or not target then
+		return false
+	end
+	return CrawlerDozer.winchDistXY(player:getX(), player:getY(), target:getX(), target:getY())
 		<= CrawlerDozer.WINCH_HOOK_DIST
 end
 
@@ -160,7 +170,11 @@ function CrawlerDozer.Server.hookWinchAnchor(player, args)
 	if not sq then
 		return
 	end
-	local kind, obj = CrawlerDozer.winchAnchorOnSquare(sq)
+	local northArg = nil
+	if args.north ~= nil then
+		northArg = args.north == true
+	end
+	local kind, obj = CrawlerDozer.winchAnchorOnSquare(sq, northArg)
 	if not kind or not obj then
 		return
 	end
@@ -168,14 +182,34 @@ function CrawlerDozer.Server.hookWinchAnchor(player, args)
 	if not ok then
 		return
 	end
-	if CrawlerDozer.winchDistXY(player:getX(), player:getY(), x + 0.5, y + 0.5) > CrawlerDozer.WINCH_HOOK_DIST then
+	local hookX, hookY = x + 0.5, y + 0.5
+	local anchor = { x = x, y = y, z = z }
+	if kind == "garage" then
+		local center, ax, ay = CrawlerDozer.winchGarageDoorCenter(obj)
+		if not center or ax == nil or ay == nil then
+			return
+		end
+		local csq = center:getSquare()
+		if not csq then
+			return
+		end
+		anchor.x = csq:getX()
+		anchor.y = csq:getY()
+		anchor.z = csq:getZ()
+		anchor.north = CrawlerDozer.winchGarageDoorNorth(center)
+		anchor.ax = ax
+		anchor.ay = ay
+		hookX, hookY = ax, ay
+		obj = center
+	end
+	if CrawlerDozer.winchDistXY(player:getX(), player:getY(), hookX, hookY) > CrawlerDozer.WINCH_HOOK_DIST then
 		return
 	end
 	local fair = CrawlerDozer.winchFairleadWorld(vehicle, Vector3f.new())
 	if not fair then
 		return
 	end
-	local cableDist = CrawlerDozer.winchCableDist(vehicle, fair, x + 0.5, y + 0.5)
+	local cableDist = CrawlerDozer.winchCableDist(vehicle, fair, hookX, hookY)
 	if cableDist > CrawlerDozer.WINCH_MAX_DIST then
 		return
 	end
@@ -186,7 +220,7 @@ function CrawlerDozer.Server.hookWinchAnchor(player, args)
 	w.carrierId = nil
 	w.targetVehicleId = nil
 	w.targetAttachment = nil
-	w.targetAnchor = { x = x, y = y, z = z }
+	w.targetAnchor = anchor
 	w.cableLength = cableDist
 	w.reeling = false
 	transmit(vehicle)
@@ -319,7 +353,7 @@ function CrawlerDozer.Server.checkWinchAnchor(player, args)
 		-- Square unloaded: leave state until it loads again.
 		return
 	end
-	local kind = CrawlerDozer.winchAnchorOnSquare(sq)
+	local kind = CrawlerDozer.winchAnchorOnSquare(sq, a.north)
 	if kind then
 		return
 	end
@@ -450,24 +484,89 @@ function CrawlerDozer.Server.ripWinchScreen(player, args)
 	transmit(vehicle)
 end
 
+function CrawlerDozer.Server.ripWinchGarageDoor(player, args)
+	local vehicle = getVehicleById(args.vehicle)
+	if not playerIsDriver(player, vehicle) then
+		return
+	end
+	local w = CrawlerDozer.winchMod(vehicle)
+	if w.state ~= CrawlerDozer.WINCH_STATE_HOOKED or not w.targetAnchor then
+		return
+	end
+	local a = w.targetAnchor
+	local sq, x, y, z = resolveScreenSquare(args)
+	if not sq then
+		return
+	end
+	if a.x ~= x or a.y ~= y or a.z ~= z then
+		return
+	end
+	local door = CrawlerDozer.winchGarageDoorOnSquare(sq, a.north)
+	if not door then
+		CrawlerDozer.clearWinchState(vehicle)
+		transmit(vehicle)
+		return
+	end
+	local segs = CrawlerDozer.winchGarageDoorObjects(door)
+	if not segs or #segs < 1 then
+		CrawlerDozer.clearWinchState(vehicle)
+		transmit(vehicle)
+		return
+	end
+	local vx, vy = vehicle:getX(), vehicle:getY()
+	for i = 1, #segs do
+		local segment = segs[i]
+		local scrapSq = CrawlerDozer.winchGarageDoorPullSideSquare(segment, vx, vy)
+		CrawlerDozer.dropGarageDoorSegmentScrap(segment, scrapSq or segment:getSquare(), player)
+	end
+	local sx = math.floor(a.ax or (x + 0.5))
+	local sy = math.floor(a.ay or (y + 0.5))
+	local sm = getSoundManager and getSoundManager() or nil
+	if sm and sm.PlayWorldSoundImpl then
+		sm:PlayWorldSoundImpl("GarageDoorBreak", false, sx, sy, z, 0, 20, 1.0, false)
+	end
+	addSound(player, sx, sy, z, CrawlerDozer.WINCH_GARAGE_BREAK_NOISE_RADIUS, 100)
+	-- Snapshot squares before removal; linked prev/next walks break mid-loop.
+	local toRemove = {}
+	for i = 1, #segs do
+		toRemove[i] = segs[i]
+	end
+	for i = 1, #toRemove do
+		local segment = toRemove[i]
+		local segSq = segment.getSquare and segment:getSquare() or nil
+		if segSq then
+			segSq:transmitRemoveItemFromSquare(segment)
+		end
+	end
+	CrawlerDozer.clearWinchState(vehicle)
+	transmit(vehicle)
+end
+
 function CrawlerDozer.Server.unhookWinch(player, args)
 	local vehicle = getVehicleById(args.vehicle)
 	if not player or not CrawlerDozer.isDozer(vehicle) then
+		return
+	end
+	-- Unhook only at the hooked target (vehicle / world anchor), never from the cab or dozer rear.
+	if player:getVehicle() then
 		return
 	end
 	local w = CrawlerDozer.winchMod(vehicle)
 	if w.state ~= CrawlerDozer.WINCH_STATE_HOOKED then
 		return
 	end
-	local ok = playerIsDriver(player, vehicle) or playerNearFairlead(player, vehicle) or playerNearAnchor(player, w.targetAnchor)
+	local target = w.targetVehicleId and getVehicleById(w.targetVehicleId)
+	local ok = playerNearAnchor(player, w.targetAnchor) or playerNearTargetVehicle(player, target)
 	if not ok then
 		return
 	end
-	local target = w.targetVehicleId and getVehicleById(w.targetVehicleId)
 	releaseTargetAuth(target)
 	CrawlerDozer.clearWinchState(vehicle)
 	transmit(vehicle)
 end
+
+-- Remove before redefine so reload_lua_file does not stack handlers.
+Events.OnClientCommand.Remove(CrawlerDozer.Server.onWinchCommand)
 
 function CrawlerDozer.Server.onWinchCommand(module, command, player, args)
 	if module ~= CrawlerDozer.MODULE or not args then
@@ -497,10 +596,11 @@ function CrawlerDozer.Server.onWinchCommand(module, command, player, args)
 		CrawlerDozer.Server.smashWinchScreenGlass(player, args)
 	elseif command == "ripWinchScreen" then
 		CrawlerDozer.Server.ripWinchScreen(player, args)
+	elseif command == "ripWinchGarageDoor" then
+		CrawlerDozer.Server.ripWinchGarageDoor(player, args)
 	elseif command == "unhookWinch" then
 		CrawlerDozer.Server.unhookWinch(player, args)
 	end
 end
 
-Events.OnClientCommand.Remove(CrawlerDozer.Server.onWinchCommand)
 Events.OnClientCommand.Add(CrawlerDozer.Server.onWinchCommand)

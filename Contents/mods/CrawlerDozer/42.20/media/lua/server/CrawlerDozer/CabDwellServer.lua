@@ -41,6 +41,9 @@ function CrawlerDozer.Server.dwellPressure(player, args)
 	CrawlerDozer.topUpCabDoor(vehicle)
 end
 
+-- Remove before redefine so reload_lua_file does not stack handlers.
+Events.OnClientCommand.Remove(CrawlerDozer.Server.onDwellCommand)
+
 function CrawlerDozer.Server.onDwellCommand(module, command, player, args)
 	if module ~= CrawlerDozer.MODULE or not args then
 		return
@@ -54,5 +57,4 @@ function CrawlerDozer.Server.onDwellCommand(module, command, player, args)
 	end
 end
 
-Events.OnClientCommand.Remove(CrawlerDozer.Server.onDwellCommand)
 Events.OnClientCommand.Add(CrawlerDozer.Server.onDwellCommand)

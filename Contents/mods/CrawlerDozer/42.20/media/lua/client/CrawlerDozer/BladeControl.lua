@@ -53,6 +53,9 @@ function CrawlerDozer.cycleBladeHeight(vehicle)
 	applyBlade(vehicle, CrawlerDozer.nextBladeHeight(CrawlerDozer.bladeHeight(vehicle)))
 end
 
+-- Remove before redefine so reload_lua_file does not stack handlers.
+Events.OnKeyPressed.Remove(CrawlerDozer.onBladeKeyPressed)
+
 function CrawlerDozer.onBladeKeyPressed(key)
 	if not getCore():isKey(CrawlerDozer.BLADE_KEY, key) then
 		return
@@ -68,5 +71,4 @@ function CrawlerDozer.onBladeKeyPressed(key)
 	CrawlerDozer.cycleBladeHeight(vehicle)
 end
 
-Events.OnKeyPressed.Remove(CrawlerDozer.onBladeKeyPressed)
 Events.OnKeyPressed.Add(CrawlerDozer.onBladeKeyPressed)
