@@ -36,13 +36,6 @@ local function bandForSpeed(kmh)
 	return "Fwd" .. tier
 end
 
-local function vehicleId(vehicle)
-	if vehicle.getId then
-		return vehicle:getId()
-	end
-	return tostring(vehicle)
-end
-
 local function playSide(vehicle, parts, band)
 	for i = 1, #parts do
 		local part = vehicle:getPartById(parts[i])
@@ -54,7 +47,7 @@ local function playSide(vehicle, parts, band)
 end
 
 local function updateDozer(vehicle, now)
-	local id = vehicleId(vehicle)
+	local id = CrawlerDozer.vehicleId(vehicle)
 	local st = stateById[id]
 	if not st then
 		st = { left = nil, right = nil, lastPlay = 0 }
@@ -97,20 +90,14 @@ local function onTick()
 	if not cell then
 		return
 	end
-	local vehicles = cell:getVehicles()
-	if not vehicles then
-		return
-	end
+	local dozers = CrawlerDozer.getCellDozers(cell)
 	local now = getTimestampMs()
 	local seen = {}
-	local it = vehicles:iterator()
-	while it:hasNext() do
-		local vehicle = it:next()
-		if CrawlerDozer.isDozer(vehicle) then
-			local id = vehicleId(vehicle)
-			seen[id] = true
-			updateDozer(vehicle, now)
-		end
+	for i = 1, #dozers do
+		local vehicle = dozers[i]
+		local id = CrawlerDozer.vehicleId(vehicle)
+		seen[id] = true
+		updateDozer(vehicle, now)
 	end
 	for id, _ in pairs(stateById) do
 		if not seen[id] then

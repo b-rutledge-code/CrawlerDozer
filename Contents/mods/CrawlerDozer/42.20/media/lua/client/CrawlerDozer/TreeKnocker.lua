@@ -73,28 +73,7 @@ local function shakeTree(tree, now, force)
 end
 
 local function sendAuth(command, args)
-	local player = getPlayer()
-	if not player then
-		return
-	end
-	if isClient() then
-		sendClientCommand(player, CrawlerDozer.MODULE, command, args)
-		return
-	end
-	if not CrawlerDozer.Server then
-		return
-	end
-	if command == "pushTree" then
-		CrawlerDozer.Server.pushTree(player, args)
-	elseif command == "knockTree" then
-		CrawlerDozer.Server.knockTree(player, args)
-	elseif command == "cancelPush" then
-		CrawlerDozer.Server.cancelPush(player, args)
-	elseif command == "scrapeDirt" then
-		CrawlerDozer.Server.scrapeDirt(player, args)
-	elseif command == "smashBlade" then
-		CrawlerDozer.Server.smashBlade(player, args)
-	end
+	CrawlerDozer.sendClientAuth(command, args)
 end
 
 local function getBladeWorld(vehicle)
@@ -188,26 +167,6 @@ local function bladeSquares(vehicle, cell, z)
 	return squares
 end
 
-local function treeOnSquare(sq)
-	if not sq then
-		return nil
-	end
-	if sq.getTree then
-		local tree = sq:getTree()
-		if tree then
-			return tree
-		end
-	end
-	local objs = sq:getObjects()
-	for o = 0, objs:size() - 1 do
-		local obj = objs:get(o)
-		if instanceof(obj, "IsoTree") then
-			return obj
-		end
-	end
-	return nil
-end
-
 local function squareAt(cell, x, y, z)
 	return cell and cell:getGridSquare(x, y, z) or nil
 end
@@ -220,7 +179,7 @@ local function findClosestTree(squares, blade)
 	local bestTree, bestSq, bestD
 	for i = 1, #squares do
 		local sq = squares[i]
-		local tree = treeOnSquare(sq)
+		local tree = CrawlerDozer.treeOnSquare(sq)
 		if tree then
 			local dx = (sq:getX() + 0.5) - blade:x()
 			local dy = (sq:getY() + 0.5) - blade:y()
@@ -237,7 +196,7 @@ local function clearPush(vehicle)
 	if pushLocal then
 		local cell = getCell()
 		local lockedSq = squareAt(cell, pushLocal.x, pushLocal.y, pushLocal.z)
-		local lockedTree = treeOnSquare(lockedSq)
+		local lockedTree = CrawlerDozer.treeOnSquare(lockedSq)
 		if lockedTree and lockedTree.setHighlighted then
 			lockedTree:setHighlighted(false)
 		end
@@ -276,7 +235,7 @@ local function opaqueLockedTree()
 	end
 	local cell = getCell()
 	local lockedSq = squareAt(cell, pushLocal.x, pushLocal.y, pushLocal.z)
-	keepTreeOpaque(treeOnSquare(lockedSq))
+	keepTreeOpaque(CrawlerDozer.treeOnSquare(lockedSq))
 end
 
 local function pushArgs(vehicle, fx, fy)
@@ -288,13 +247,6 @@ local function pushArgs(vehicle, fx, fy)
 		dirX = fx,
 		dirY = fy,
 	}
-end
-
-local function gearNumber(vehicle)
-	if vehicle and vehicle.getTransmissionNumber then
-		return vehicle:getTransmissionNumber() or 0
-	end
-	return 0
 end
 
 local function bladeStripSquares(vehicle, cell, z, blade, fx, fy, forwardReach)
@@ -411,13 +363,13 @@ local function onTick()
 
 	-- Locked push: hold for size-scaled ms while still pushing forward on the trunk.
 	if pushLocal then
-		if not vehicle:isEngineRunning()
-			or gearNumber(vehicle) < 0
-			or speed < CrawlerDozer.PUSH_REVERSE_KMH
-			or speed > CrawlerDozer.KNOCK_SPEED_MAX
-			or not blade
-			or not CrawlerDozer.bladeNearTrunk(blade, pushLocal.x, pushLocal.y, CrawlerDozer.PUSH_CONTACT_HALF)
-		then
+		if not CrawlerDozer.treePushStillValid(
+			vehicle,
+			pushLocal.x,
+			pushLocal.y,
+			CrawlerDozer.PUSH_CONTACT_HALF,
+			blade
+		) then
 			clearPush(vehicle)
 			return
 		end
@@ -431,7 +383,7 @@ local function onTick()
 
 
 		local lockedSq = squareAt(cell, pushLocal.x, pushLocal.y, pushLocal.z)
-		local lockedTree = treeOnSquare(lockedSq)
+		local lockedTree = CrawlerDozer.treeOnSquare(lockedSq)
 		if lockedTree then
 			pushLocal.lastSeenMs = now
 			keepTreeOpaque(lockedTree)
@@ -508,7 +460,7 @@ local function onServerCmd(module, command, args)
 		return
 	end
 	if CrawlerDozer.Fx then
-		CrawlerDozer.Fx.start(args.sprite, args.x, args.y, args.z, args.dirX, args.dirY, args.foliage)
+		CrawlerDozer.Fx.start(args.sprite, args.x, args.y, args.z, args.dirX, args.dirY, args.foliage, args.fallMs)
 	end
 end
 

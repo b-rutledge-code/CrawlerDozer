@@ -8,17 +8,7 @@ CrawlerDozer = CrawlerDozer or {}
 local lastSendMs = 0
 
 local function sendAuth(args)
-	local player = getPlayer()
-	if not player then
-		return
-	end
-	if isClient() then
-		sendClientCommand(player, CrawlerDozer.MODULE, "crushZombies", args)
-		return
-	end
-	if CrawlerDozer.Server and CrawlerDozer.Server.crushZombies then
-		CrawlerDozer.Server.crushZombies(player, args)
-	end
+	CrawlerDozer.sendClientAuth("crushZombies", args)
 end
 
 local function collectTargets(vehicle)

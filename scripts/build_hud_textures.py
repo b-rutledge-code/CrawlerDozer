@@ -11,13 +11,17 @@ Writes PNGs into Contents/mods/CrawlerDozer/42.20/media/ui/crawlerdozer/:
   winch_rocker_off.png       40x54    metallic rocker (unhooked) + REEL
   winch_rocker_ready.png     40x54    metallic rocker (hooked/ready) + REEL
   winch_rocker_on.png        40x54    illuminated green rocker (reeling) + REEL
+  cd_winch_hook_on.png       64x64    V-menu toggle: CAT-yellow hook + braided cable
+  cd_winch_hook_off.png      64x64    V-menu toggle: muted steel hook + cable (stow/unhook)
+  cd_winch_reel_on.png       64x64    V-menu toggle: winch drum + green wind-in arrow
+  cd_winch_reel_off.png      64x64    V-menu toggle: muted winch drum, no arrow (stop)
 """
 from __future__ import annotations
 
 import math
 import os
 
-from PIL import Image, ImageChops, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MOD = os.path.dirname(HERE)
@@ -486,6 +490,371 @@ def build_winch():
         build_winch_rocker(st)
 
 
+def _cubic_bezier_samples(p0, p1, p2, p3, steps: int = 64):
+    """Return list of (x, y, nx, ny, t) along a cubic Bezier curve."""
+    raw = []
+    for i in range(steps + 1):
+        t = i / steps
+        mt = 1.0 - t
+        x = mt**3 * p0[0] + 3 * mt**2 * t * p1[0] + 3 * mt * t**2 * p2[0] + t**3 * p3[0]
+        y = mt**3 * p0[1] + 3 * mt**2 * t * p1[1] + 3 * mt * t**2 * p2[1] + t**3 * p3[1]
+        raw.append((x, y, t))
+    out = []
+    for i, (x, y, t) in enumerate(raw):
+        i0 = max(0, i - 1)
+        i1 = min(steps, i + 1)
+        tx = raw[i1][0] - raw[i0][0]
+        ty = raw[i1][1] - raw[i0][1]
+        tl = math.hypot(tx, ty) or 1.0
+        # Unit normal pointing to the "left/top" of travel
+        nx, ny = -ty / tl, tx / tl
+        out.append((x, y, nx, ny, t))
+    return out
+
+
+def _draw_var_stroke(draw: ImageDraw.ImageDraw, samples, radius_fn, fill):
+    """Stroke a sampled curve with smoothly varying radius using overlapping disks/quads."""
+    for i in range(len(samples) - 1):
+        x0, y0, nx0, ny0, t0 = samples[i]
+        x1, y1, nx1, ny1, t1 = samples[i + 1]
+        r0 = radius_fn(t0)
+        r1 = radius_fn(t1)
+        poly = [
+            (x0 + nx0 * r0, y0 + ny0 * r0),
+            (x1 + nx1 * r1, y1 + ny1 * r1),
+            (x1 - nx1 * r1, y1 - ny1 * r1),
+            (x0 - nx0 * r0, y0 - ny0 * r0),
+        ]
+        draw.polygon(poly, fill=fill)
+        draw.ellipse([x0 - r0, y0 - r0, x0 + r0, y0 + r0], fill=fill)
+    x_last, y_last, _, _, t_last = samples[-1]
+    rl = radius_fn(t_last)
+    draw.ellipse([x_last - rl, y_last - rl, x_last + rl, y_last + rl], fill=fill)
+
+
+def _dilate_alpha_round(alpha: Image.Image, radius: float) -> Image.Image:
+    """Smooth circular alpha dilation for crisp PZ white sticker outlines."""
+    w, h = alpha.size
+    out = alpha.copy()
+    rings = [
+        (radius, 24),
+        (radius * 0.6, 16),
+    ]
+    for r, n in rings:
+        for k in range(n):
+            ang = 2.0 * math.pi * k / n
+            dx = int(round(math.cos(ang) * r))
+            dy = int(round(math.sin(ang) * r))
+            shifted = ImageChops.offset(alpha, dx, dy)
+            # Clear wraparound edges
+            sd = ImageDraw.Draw(shifted)
+            if dx > 0:
+                sd.rectangle([0, 0, dx, h], fill=0)
+            elif dx < 0:
+                sd.rectangle([w + dx, 0, w, h], fill=0)
+            if dy > 0:
+                sd.rectangle([0, 0, w, dy], fill=0)
+            elif dy < 0:
+                sd.rectangle([0, h + dy, w, h], fill=0)
+            out = ImageChops.lighter(out, shifted)
+    return out
+
+
+def _apply_pz_sticker_outline(art: Image.Image, outline_px: float = 2.1) -> Image.Image:
+    """Wrap shaded icon art in PZ's signature crisp white radial-menu outline."""
+    a = art.split()[3]
+    halo_a = _dilate_alpha_round(a, outline_px * SS)
+    halo = Image.new("RGBA", art.size, (246, 246, 246, 255))
+    halo.putalpha(halo_a)
+    return Image.alpha_composite(halo, art)
+
+
+def build_winch_hook_radial(active: bool):
+    """64x64 V-menu toggle: forged recovery clevis hook with braided steel cable attached."""
+    W, H = 64 * SS, 64 * SS
+    art = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(art)
+
+    ink = (20, 20, 22, 255)
+    if active:
+        body_main = (232, 178, 28, 255)
+        body_hi = (254, 222, 102, 255)
+        body_sh = (150, 104, 14, 255)
+        cable_mid = (162, 168, 176, 255)
+        cable_hi = (224, 230, 236, 255)
+        cable_sh = (82, 86, 94, 255)
+        ferrule_col = (190, 196, 204, 255)
+        latch_col = (212, 218, 224, 255)
+    else:
+        body_main = (132, 134, 138, 255)
+        body_hi = (168, 170, 176, 255)
+        body_sh = (78, 80, 84, 255)
+        cable_mid = (118, 120, 124, 255)
+        cable_hi = (156, 158, 162, 255)
+        cable_sh = (66, 68, 72, 255)
+        ferrule_col = (136, 138, 142, 255)
+        latch_col = (154, 156, 160, 255)
+
+    # 1. Braided steel winch cable sweeping cleanly from top-left into the hook ferrule
+    cable_pts = _cubic_bezier_samples(
+        (5.5 * SS, 7.0 * SS),
+        (11.5 * SS, 13.0 * SS),
+        (17.5 * SS, 14.0 * SS),
+        (24.5 * SS, 21.5 * SS),
+        steps=56,
+    )
+    cable_r = 2.25 * SS
+    _draw_var_stroke(d, cable_pts, lambda t: cable_r + 1.45 * SS, ink)
+    _draw_var_stroke(d, cable_pts, lambda t: cable_r, cable_sh)
+    # Upper cylinder light band shifted along normal
+    hi_pts = [(x - nx * 0.55 * SS, y - ny * 0.55 * SS, nx, ny, t) for (x, y, nx, ny, t) in cable_pts]
+    _draw_var_stroke(d, hi_pts, lambda t: cable_r * 0.68, cable_mid)
+    spec_pts = [(x - nx * 0.95 * SS, y - ny * 0.95 * SS, nx, ny, t) for (x, y, nx, ny, t) in cable_pts]
+    _draw_var_stroke(d, spec_pts, lambda t: cable_r * 0.30, cable_hi)
+
+    # Diagonal braided wire-rope twist marks along the cable
+    for idx in range(4, len(cable_pts) - 5, 6):
+        x, y, nx, ny, _ = cable_pts[idx]
+        # Tangent vector is (ny, -nx)
+        tx, ty = ny, -nx
+        a = (x + nx * (cable_r * 0.85) - tx * (1.05 * SS), y + ny * (cable_r * 0.85) - ty * (1.05 * SS))
+        b = (x - nx * (cable_r * 0.85) + tx * (1.05 * SS), y - ny * (cable_r * 0.85) + ty * (1.05 * SS))
+        d.line([a, b], fill=cable_sh, width=int(1.15 * SS))
+        # Tiny bright strand ridge right beside groove
+        a2 = (a[0] + tx * 0.95 * SS, a[1] + ty * 0.95 * SS)
+        b2 = (b[0] + tx * 0.95 * SS, b[1] + ty * 0.95 * SS)
+        d.line([a2, b2], fill=cable_hi, width=int(0.70 * SS))
+
+    # 2. Crimped steel ferrule collar joining cable to hook eye
+    fx, fy, fnx, fny, _ = cable_pts[-6]
+    ftx, fty = fny, -fnx
+    fl, fw = 2.9 * SS, 3.1 * SS
+
+    def _ferrule_poly(el, ew):
+        return [
+            (fx - ftx * el + fnx * ew, fy - fty * el + fny * ew),
+            (fx + ftx * el + fnx * ew, fy + fty * el + fny * ew),
+            (fx + ftx * el - fnx * ew, fy + fty * el - fny * ew),
+            (fx - ftx * el - fnx * ew, fy - fty * el - fny * ew),
+        ]
+
+    d.polygon(_ferrule_poly(fl + 1.3 * SS, fw + 1.3 * SS), fill=ink)
+    d.polygon(_ferrule_poly(fl, fw), fill=ferrule_col)
+    # Crimp groove in center of ferrule
+    d.line(
+        [(fx + fnx * fw, fy + fny * fw), (fx - fnx * fw, fy - fny * fw)],
+        fill=cable_sh,
+        width=int(1.2 * SS),
+    )
+
+    # 3. Forged recovery J-hook body (two joined Beziers: shank->belly, belly->tapered tip)
+    seg1 = _cubic_bezier_samples(
+        (30.5 * SS, 29.0 * SS),
+        (25.0 * SS, 41.5 * SS),
+        (29.0 * SS, 54.0 * SS),
+        (41.5 * SS, 53.5 * SS),
+        steps=44,
+    )
+    seg2 = _cubic_bezier_samples(
+        (41.5 * SS, 53.5 * SS),
+        (52.5 * SS, 53.0 * SS),
+        (56.5 * SS, 41.0 * SS),
+        (49.5 * SS, 32.0 * SS),
+        steps=44,
+    )
+    hook_pts = []
+    for x, y, nx, ny, t in seg1:
+        hook_pts.append((x, y, nx, ny, t * 0.5))
+    for x, y, nx, ny, t in seg2[1:]:
+        hook_pts.append((x, y, nx, ny, 0.5 + t * 0.5))
+
+    def hook_radius(t: float) -> float:
+        # Chunky forged belly around t=0.48, tapering cleanly toward pointed tip at t=1.0
+        if t < 0.5:
+            return (3.6 + 1.3 * math.sin(t * math.pi)) * SS
+        s = (t - 0.5) / 0.5
+        return (4.9 * (1.0 - 0.65 * (s**1.35))) * SS
+
+    # Dark outline
+    _draw_var_stroke(d, hook_pts, lambda t: hook_radius(t) + 1.6 * SS, ink)
+    # Shadowed underside
+    _draw_var_stroke(d, hook_pts, hook_radius, body_sh)
+    # Main forged CAT-yellow body slightly shifted up-left for 3D bevel
+    main_pts = [(x - 0.7 * SS, y - 0.7 * SS, nx, ny, t) for (x, y, nx, ny, t) in hook_pts]
+    _draw_var_stroke(d, main_pts, lambda t: hook_radius(t) * 0.84, body_main)
+    # Bright forged spine highlight
+    ridge_pts = [(x - 1.3 * SS, y - 1.4 * SS, nx, ny, t) for (x, y, nx, ny, t) in hook_pts]
+    _draw_var_stroke(d, ridge_pts, lambda t: hook_radius(t) * 0.34, body_hi)
+
+    # 4. Spring steel safety latch across hook throat (from shank to inside tip)
+    la = (33.5 * SS, 33.5 * SS)
+    lb = (48.0 * SS, 34.5 * SS)
+    d.line([la, lb], fill=ink, width=int(3.6 * SS))
+    d.line([la, lb], fill=latch_col, width=int(1.8 * SS))
+    # Latch pivot pin on shank
+    pr = 1.9 * SS
+    d.ellipse([la[0] - pr - SS, la[1] - pr - SS, la[0] + pr + SS, la[1] + pr + SS], fill=ink)
+    d.ellipse([la[0] - pr, la[1] - pr, la[0] + pr, la[1] + pr], fill=ferrule_col)
+
+    # 5. Forged clevis eye at top of hook (drawn on top of shank/cable join)
+    ex, ey = 28.5 * SS, 25.5 * SS
+    er_out = 6.2 * SS
+    er_in = 2.6 * SS
+    d.ellipse([ex - er_out - 1.5 * SS, ey - er_out - 1.5 * SS, ex + er_out + 1.5 * SS, ey + er_out + 1.5 * SS], fill=ink)
+    d.ellipse([ex - er_out, ey - er_out, ex + er_out, ey + er_out], fill=body_sh)
+    d.ellipse([ex - er_out + 0.6 * SS, ey - er_out + 0.4 * SS, ex + er_out - 1.0 * SS, ey + er_out - 1.2 * SS], fill=body_main)
+    # Specular crescent on upper-left of eye
+    d.arc([ex - er_out + 1.2 * SS, ey - er_out + 1.0 * SS, ex + er_out - 1.2 * SS, ey + er_out - 1.2 * SS], start=195, end=315, fill=body_hi, width=int(1.4 * SS))
+    # Inner dark eye opening + steel shackle pin
+    d.ellipse([ex - er_in - 1.0 * SS, ey - er_in - 1.0 * SS, ex + er_in + 1.0 * SS, ey + er_in + 1.0 * SS], fill=ink)
+    d.ellipse([ex - er_in, ey - er_in, ex + er_in, ey + er_in], fill=cable_sh)
+    d.ellipse([ex - er_in * 0.55, ey - er_in * 0.55, ex + er_in * 0.45, ey + er_in * 0.45], fill=cable_hi)
+
+    out_hi = _apply_pz_sticker_outline(art, outline_px=2.2)
+    out = downsample(out_hi, 64, 64)
+    suffix = "on" if active else "off"
+    out.save(os.path.join(OUT, f"cd_winch_hook_{suffix}.png"))
+
+
+def build_winch_reel_radial(active: bool):
+    """64x64 V-menu toggle: Cat winch drum; active state adds green wind-in arrow."""
+    W, H = 64 * SS, 64 * SS
+    art = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(art)
+
+    ink = (20, 20, 22, 255)
+    if active:
+        flange_main = (232, 178, 28, 255)
+        flange_hi = (254, 222, 102, 255)
+        flange_sh = (148, 102, 14, 255)
+        rope_hi = (224, 230, 236, 255)
+        rope_mid = (158, 164, 172, 255)
+        rope_sh = (78, 84, 92, 255)
+        arrow_fill = (68, 220, 88, 255)
+        arrow_hi = (165, 252, 175, 255)
+        hub_col = (196, 202, 210, 255)
+        # Leave room above for the wind-in arrow
+        y_shift = 0.0
+    else:
+        flange_main = (130, 132, 136, 255)
+        flange_hi = (166, 168, 174, 255)
+        flange_sh = (76, 78, 82, 255)
+        rope_hi = (154, 156, 160, 255)
+        rope_mid = (114, 116, 120, 255)
+        rope_sh = (64, 66, 70, 255)
+        hub_col = (146, 148, 152, 255)
+        # Center the idle drum vertically when no arrow is drawn
+        y_shift = -5.0 * SS
+
+    # 1. Spool body wrapped with steel wire rope coils
+    sx0, sy0, sx1, sy1 = 18 * SS, 29 * SS + y_shift, 46 * SS, 50 * SS + y_shift
+    d.rounded_rectangle([sx0 - 1.5 * SS, sy0 - 1.5 * SS, sx1 + 1.5 * SS, sy1 + 1.5 * SS], radius=2 * SS, fill=ink)
+
+    # Draw 6 cylindrical cable coils side by side
+    num_coils = 6
+    coil_w = (sx1 - sx0) / num_coils
+    for i in range(num_coils):
+        cx0 = sx0 + i * coil_w
+        cx1 = cx0 + coil_w
+        # Vertical cylinder shading per coil
+        steps = 20
+        for j in range(steps):
+            t = j / max(1, steps - 1)
+            # Cylindrical specular peaking near t = 0.28
+            lit = math.exp(-((t - 0.28) / 0.26) ** 2)
+            dark = max(0.0, (t - 0.55) / 0.45)
+            r = int(rope_mid[0] + (rope_hi[0] - rope_mid[0]) * lit - (rope_mid[0] - rope_sh[0]) * dark)
+            g = int(rope_mid[1] + (rope_hi[1] - rope_mid[1]) * lit - (rope_mid[1] - rope_sh[1]) * dark)
+            b = int(rope_mid[2] + (rope_hi[2] - rope_mid[2]) * lit - (rope_mid[2] - rope_sh[2]) * dark)
+            yy0 = sy0 + (sy1 - sy0) * (j / steps)
+            yy1 = sy0 + (sy1 - sy0) * ((j + 1) / steps)
+            d.rectangle([cx0 + 0.5 * SS, yy0, cx1 - 0.5 * SS, yy1], fill=(r, g, b, 255))
+        # Crisp dark coil divider groove
+        if i > 0:
+            d.line([(cx0, sy0), (cx0, sy1)], fill=ink, width=int(1.2 * SS))
+        # Subtle diagonal wire-rope twist hatch across each coil
+        for hy in (0.18, 0.48, 0.78):
+            y_mark = sy0 + (sy1 - sy0) * hy
+            d.line(
+                [(cx0 + 0.8 * SS, y_mark), (cx1 - 0.8 * SS, y_mark + 2.2 * SS)],
+                fill=rope_sh,
+                width=int(0.8 * SS),
+            )
+
+    # Top/bottom spool rim shadow lines
+    d.line([(sx0, sy0 + 0.6 * SS), (sx1, sy0 + 0.6 * SS)], fill=ink, width=int(1.2 * SS))
+    d.line([(sx0, sy1 - 0.6 * SS), (sx1, sy1 - 0.6 * SS)], fill=ink, width=int(1.2 * SS))
+
+    # 2. Heavy left and right drum flanges
+    def draw_flange(fx0, fx1):
+        fy0, fy1 = 24 * SS + y_shift, 55 * SS + y_shift
+        d.rounded_rectangle([fx0 - 1.5 * SS, fy0 - 1.5 * SS, fx1 + 1.5 * SS, fy1 + 1.5 * SS], radius=3.2 * SS, fill=ink)
+        d.rounded_rectangle([fx0, fy0, fx1, fy1], radius=2.4 * SS, fill=flange_sh)
+        d.rounded_rectangle([fx0, fy0, fx1 - 0.9 * SS, fy1 - 1.6 * SS], radius=2.2 * SS, fill=flange_main)
+        # Bright top cap highlight
+        d.rounded_rectangle([fx0 + 0.8 * SS, fy0 + 0.8 * SS, fx1 - 1.2 * SS, fy0 + 5.5 * SS], radius=1.4 * SS, fill=flange_hi)
+        # Center steel axle bolt
+        bx = (fx0 + fx1) * 0.5
+        by = (fy0 + fy1) * 0.5
+        br = 2.0 * SS
+        d.ellipse([bx - br - 0.8 * SS, by - br - 0.8 * SS, bx + br + 0.8 * SS, by + br + 0.8 * SS], fill=ink)
+        d.ellipse([bx - br, by - br, bx + br, by + br], fill=hub_col)
+
+    draw_flange(10.5 * SS, 18.0 * SS)
+    draw_flange(46.0 * SS, 53.5 * SS)
+
+    # Outer mounting axle stubs
+    for ax0, ax1 in ((7.0 * SS, 10.5 * SS), (53.5 * SS, 57.0 * SS)):
+        ay0, ay1 = 36.0 * SS + y_shift, 43.0 * SS + y_shift
+        d.rounded_rectangle([ax0 - 1.3 * SS, ay0 - 1.3 * SS, ax1 + 1.3 * SS, ay1 + 1.3 * SS], radius=1.8 * SS, fill=ink)
+        d.rounded_rectangle([ax0, ay0, ax1, ay1], radius=1.2 * SS, fill=hub_col)
+
+    # 3. Wind-in arrow only on the active (reel) half of the toggle
+    if active:
+        arc_pts = _cubic_bezier_samples(
+            (16.0 * SS, 19.5 * SS),
+            (21.5 * SS, 8.5 * SS),
+            (38.5 * SS, 8.0 * SS),
+            (45.5 * SS, 15.5 * SS),
+            steps=36,
+        )
+        _draw_var_stroke(d, arc_pts, lambda t: 3.4 * SS, ink)
+        _draw_var_stroke(d, arc_pts, lambda t: 2.0 * SS, arrow_fill)
+        arc_hi = [(x, y - 0.65 * SS, nx, ny, t) for (x, y, nx, ny, t) in arc_pts]
+        _draw_var_stroke(d, arc_hi, lambda t: 0.75 * SS, arrow_hi)
+
+        # Crisp triangular arrowhead at end of arc pointing down-right into the drum
+        ex, ey, enx, eny, _ = arc_pts[-1]
+        etx, ety = eny, -enx
+        tip = (ex + etx * 4.2 * SS, ey + ety * 4.2 * SS)
+        back = (ex - etx * 2.2 * SS, ey - ety * 2.2 * SS)
+        wing = 4.6 * SS
+        head_out = [
+            (tip[0] + etx * 1.8 * SS, tip[1] + ety * 1.8 * SS),
+            (back[0] + enx * (wing + 1.8 * SS) - etx * 1.2 * SS, back[1] + eny * (wing + 1.8 * SS) - ety * 1.2 * SS),
+            (back[0] - enx * (wing + 1.8 * SS) - etx * 1.2 * SS, back[1] - eny * (wing + 1.8 * SS) - ety * 1.2 * SS),
+        ]
+        head_in = [
+            tip,
+            (back[0] + enx * wing, back[1] + eny * wing),
+            (back[0] - enx * wing, back[1] - eny * wing),
+        ]
+        d.polygon(head_out, fill=ink)
+        d.polygon(head_in, fill=arrow_fill)
+
+    out_hi = _apply_pz_sticker_outline(art, outline_px=2.2)
+    out = downsample(out_hi, 64, 64)
+    suffix = "on" if active else "off"
+    out.save(os.path.join(OUT, f"cd_winch_reel_{suffix}.png"))
+
+
+def build_winch_radial_icons():
+    build_winch_hook_radial(True)
+    build_winch_hook_radial(False)
+    build_winch_reel_radial(True)
+    build_winch_reel_radial(False)
+
+
 def build_preview():
     """Write a full composite preview on a grassy background for quick review."""
     bg = Image.new("RGBA", (640, 210), (54, 62, 34, 255))
@@ -548,7 +917,24 @@ def build_preview():
         x += 52
     strip_path = os.path.join(MOD, ".tmp_hud_states.png")
     strip.resize((strip.width * 2, strip.height * 2), Image.Resampling.NEAREST).save(strip_path)
-    return prev_path, strip_path
+
+    # Radial V-menu winch icons preview on PZ-like dark translucent-slate disc
+    rstrip = Image.new("RGBA", (320, 96), (36, 40, 44, 255))
+    rd = ImageDraw.Draw(rstrip)
+    rx = 16
+    for fn in (
+        "cd_winch_hook_on.png",
+        "cd_winch_hook_off.png",
+        "cd_winch_reel_on.png",
+        "cd_winch_reel_off.png",
+    ):
+        rd.ellipse([rx - 4, 12, rx + 68, 84], fill=(18, 20, 22, 230), outline=(72, 76, 82, 255), width=1)
+        im = Image.open(os.path.join(OUT, fn))
+        rstrip.paste(im, (rx, 16), im)
+        rx += 74
+    radial_path = os.path.join(MOD, ".tmp_winch_radial_preview.png")
+    rstrip.resize((rstrip.width * 2, rstrip.height * 2), Image.Resampling.NEAREST).save(radial_path)
+    return prev_path, strip_path, radial_path
 
 
 def cleanup_obsolete():
@@ -574,10 +960,12 @@ def main():
     build_gauges()
     build_blades()
     build_winch()
-    prev, states = build_preview()
+    build_winch_radial_icons()
+    prev, states, radial = build_preview()
     print(f"Wrote HUD textures to {OUT}")
     print(f"Preview: {prev}")
     print(f"States:  {states}")
+    print(f"Radial:  {radial}")
 
 
 if __name__ == "__main__":

@@ -17,17 +17,7 @@ local function zombieIsLocal(zed)
 end
 
 local function sendAuth(args)
-	local player = getPlayer()
-	if not player then
-		return
-	end
-	if isClient() then
-		sendClientCommand(player, CrawlerDozer.MODULE, "pushBlade", args)
-		return
-	end
-	if CrawlerDozer.Server and CrawlerDozer.Server.pushBlade then
-		CrawlerDozer.Server.pushBlade(player, args)
-	end
+	CrawlerDozer.sendClientAuth("pushBlade", args)
 end
 
 local function pushOneZombie(vehicle, zed)

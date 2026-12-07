@@ -1,6 +1,7 @@
 -- Authority for Cat 54 recovery winch state on Base.CrawlerDozer.
 
 require "CrawlerDozer/CrawlerDozerConfig"
+require "CrawlerDozer/ServerUtil"
 
 CrawlerDozer = CrawlerDozer or {}
 CrawlerDozer.Server = CrawlerDozer.Server or {}
@@ -13,10 +14,6 @@ end
 
 local function playerNearFairlead(player, vehicle, maxDist)
 	return CrawlerDozer.winchDistToPlayer(vehicle, player) <= (maxDist or CrawlerDozer.WINCH_GRAB_DIST)
-end
-
-local function playerIsDriver(player, vehicle)
-	return player and vehicle and CrawlerDozer.isDozer(vehicle) and vehicle:getDriver() == player
 end
 
 local function playerNearAnchor(player, anchor)
@@ -91,7 +88,7 @@ function CrawlerDozer.Server.dropWinch(player, args)
 	if w.state ~= CrawlerDozer.WINCH_STATE_CARRYING then
 		return
 	end
-	if w.carrierId ~= CrawlerDozer.playerWinchId(player) and not playerIsDriver(player, vehicle) then
+	if w.carrierId ~= CrawlerDozer.playerWinchId(player) and not CrawlerDozer.Server.playerIsDriver(player, vehicle) then
 		return
 	end
 	CrawlerDozer.clearWinchState(vehicle)
@@ -228,7 +225,7 @@ end
 
 function CrawlerDozer.Server.setWinchReel(player, args)
 	local vehicle = getVehicleById(args.vehicle)
-	if not playerIsDriver(player, vehicle) then
+	if not CrawlerDozer.Server.playerIsDriver(player, vehicle) then
 		return
 	end
 	local w = CrawlerDozer.winchMod(vehicle)
@@ -249,7 +246,7 @@ end
 
 function CrawlerDozer.Server.updateCableLength(player, args)
 	local vehicle = getVehicleById(args.vehicle)
-	if not playerIsDriver(player, vehicle) then
+	if not CrawlerDozer.Server.playerIsDriver(player, vehicle) then
 		return
 	end
 	local w = CrawlerDozer.winchMod(vehicle)
@@ -283,7 +280,7 @@ end
 
 function CrawlerDozer.Server.claimWinchAuth(player, args)
 	local vehicle = getVehicleById(args.vehicle)
-	if not playerIsDriver(player, vehicle) then
+	if not CrawlerDozer.Server.playerIsDriver(player, vehicle) then
 		return
 	end
 	local w = CrawlerDozer.winchMod(vehicle)
@@ -318,7 +315,7 @@ end
 
 function CrawlerDozer.Server.setWinchEngineCut(player, args)
 	local vehicle = getVehicleById(args.vehicle)
-	if not playerIsDriver(player, vehicle) then
+	if not CrawlerDozer.Server.playerIsDriver(player, vehicle) then
 		return
 	end
 	local w = CrawlerDozer.winchMod(vehicle)
@@ -451,7 +448,7 @@ end
 
 function CrawlerDozer.Server.ripWinchScreen(player, args)
 	local vehicle = getVehicleById(args.vehicle)
-	if not playerIsDriver(player, vehicle) then
+	if not CrawlerDozer.Server.playerIsDriver(player, vehicle) then
 		return
 	end
 	local w = CrawlerDozer.winchMod(vehicle)
@@ -486,7 +483,7 @@ end
 
 function CrawlerDozer.Server.ripWinchGarageDoor(player, args)
 	local vehicle = getVehicleById(args.vehicle)
-	if not playerIsDriver(player, vehicle) then
+	if not CrawlerDozer.Server.playerIsDriver(player, vehicle) then
 		return
 	end
 	local w = CrawlerDozer.winchMod(vehicle)

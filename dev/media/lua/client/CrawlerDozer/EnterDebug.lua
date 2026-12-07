@@ -2020,6 +2020,236 @@ local function registerHooks()
 			end
 			return { ok = true, x = x, y = y, z = z, radius = radius, scraped = scraped }
 		end)
+		-- Live dump of BaseVehicle.models + BladeAnim pose (double-blade diagnosis).
+		-- payload.forceHide=true: hide every Blade ModelInfo except BladeAnim's active model
+		-- using the exact scriptModel refs from vehicle.models (catches stale PoseUp).
+		PzDevMcpHooks.register("CrawlerDozer.blade_models", function(payload)
+			local player = getPlayer()
+			if not player then
+				return { ok = false, error = "no player" }
+			end
+			local v = player:getVehicle()
+			if not CrawlerDozer.isDozer(v) then
+				v = findDozer(player)
+			end
+			if not v then
+				return { ok = false, error = "no dozer" }
+			end
+
+			local function fieldByName(obj, name)
+				if not obj or not getNumClassFields or not getClassField or not getClassFieldVal then
+					return nil, "no_reflection"
+				end
+				local n = getNumClassFields(obj)
+				for i = 0, n - 1 do
+					local f = getClassField(obj, i)
+					if f and f.getName and f:getName() == name then
+						return getClassFieldVal(obj, f), nil
+					end
+				end
+				return nil, "missing:" .. tostring(name)
+			end
+
+			local function scriptModelSnap(scriptModel)
+				if not scriptModel then
+					return nil
+				end
+				local off = scriptModel.getOffset and scriptModel:getOffset() or nil
+				local rot = scriptModel.getRotate and scriptModel:getRotate() or nil
+				return {
+					id = scriptModel.getId and scriptModel:getId() or tostring(scriptModel.id),
+					file = scriptModel.file and tostring(scriptModel.file) or nil,
+					offset = off and { x = off:x(), y = off:y(), z = off:z() } or nil,
+					rotate = rot and { x = rot:x(), y = rot:y(), z = rot:z() } or nil,
+					scale = scriptModel.scale,
+				}
+			end
+
+			local modelsOut = {}
+			local models, modelsErr = fieldByName(v, "models")
+			local modelsDirect = v.models
+			local forceHide = payload and payload.forceHide == true
+			local hideTried = {}
+			local activeWanted = CrawlerDozer.BladeAnim and CrawlerDozer.BladeAnim.getActiveModelId and CrawlerDozer.BladeAnim.getActiveModelId(v)
+				or (CrawlerDozer.bladeModelForHeight and CrawlerDozer.bladeModelForHeight(CrawlerDozer.bladeHeight(v)))
+				or "Default"
+			local bladePart = v:getPartById(CrawlerDozer.BLADE_PART or "Blade")
+			if forceHide and models and models.size and bladePart then
+				local bladePartId = CrawlerDozer.BLADE_PART or "Blade"
+				for i = models:size() - 1, 0, -1 do
+					local info = models:get(i)
+					local part = fieldByName(info, "part")
+					local partId = part and part.getId and part:getId() or nil
+					local scriptModel = fieldByName(info, "scriptModel")
+					local id = scriptModel and scriptModel.getId and scriptModel:getId() or nil
+					local sameObj = part == bladePart
+					if partId == bladePartId and id and id ~= activeWanted then
+						models:remove(info)
+						hideTried[#hideTried + 1] = {
+							id = id,
+							ok = true,
+							via = "models:remove(info)",
+							partId = partId,
+							sameObj = sameObj,
+						}
+					elseif partId == bladePartId then
+						hideTried[#hideTried + 1] = {
+							id = id,
+							ok = false,
+							via = "kept",
+							partId = partId,
+							sameObj = sameObj,
+							activeWanted = activeWanted,
+						}
+					end
+				end
+				if ModelManager and ModelManager.instance then
+					ModelManager.instance:Remove(v)
+					ModelManager.instance:addVehicle(v)
+				end
+				if activeWanted then
+					bladePart:setModelVisible(activeWanted, true)
+				end
+				models, modelsErr = fieldByName(v, "models")
+			end
+			if models and models.size then
+				for i = 0, models:size() - 1 do
+					local info = models:get(i)
+					local part = info and fieldByName(info, "part") or nil
+					if part == nil and info and info.part then
+						part = info.part
+					end
+					local scriptModel = info and fieldByName(info, "scriptModel") or nil
+					if scriptModel == nil and info and info.scriptModel then
+						scriptModel = info.scriptModel
+					end
+					local wheelIndex = info and fieldByName(info, "wheelIndex") or nil
+					if wheelIndex == nil and info and info.wheelIndex ~= nil then
+						wheelIndex = info.wheelIndex
+					end
+					modelsOut[#modelsOut + 1] = {
+						i = i,
+						partId = part and part.getId and part:getId() or tostring(part),
+						wheelIndex = wheelIndex,
+						scriptModel = scriptModelSnap(scriptModel),
+					}
+				end
+			end
+
+			bladePart = bladePart or v:getPartById(CrawlerDozer.BLADE_PART or "Blade")
+			local scriptPart = bladePart and bladePart:getScriptPart() or nil
+			local scriptModels = {}
+			if scriptPart and scriptPart.models and scriptPart.models.size then
+				for i = 0, scriptPart.models:size() - 1 do
+					scriptModels[#scriptModels + 1] = scriptModelSnap(scriptPart.models:get(i))
+				end
+			elseif scriptPart then
+				for _, modelId in ipairs(CrawlerDozer.BLADE_ALL_MODELS or {}) do
+					local m = scriptPart:getModelById(modelId)
+					if m then
+						scriptModels[#scriptModels + 1] = scriptModelSnap(m)
+					end
+				end
+			end
+
+			local subOut = {}
+			local sprite = v.getSprite and v:getSprite() or nil
+			local modelSlot, slotErr = nil, "no_sprite"
+			if sprite then
+				modelSlot, slotErr = fieldByName(sprite, "modelSlot")
+			end
+			if modelSlot then
+				local sub = fieldByName(modelSlot, "sub")
+				if sub and sub.size then
+					for i = 0, sub:size() - 1 do
+						local inst = sub:get(i)
+						local modelInfo = inst and fieldByName(inst, "modelInfo") or nil
+						local sm = modelInfo and fieldByName(modelInfo, "scriptModel") or nil
+						local part = modelInfo and fieldByName(modelInfo, "part") or nil
+						subOut[#subOut + 1] = {
+							i = i,
+							class = inst and tostring(inst) or nil,
+							partId = part and part.getId and part:getId() or nil,
+							scriptModel = scriptModelSnap(sm),
+						}
+					end
+				end
+			end
+
+			local nearby = {}
+			local cell = player:getCell() or getCell()
+			if cell and cell:getVehicles() then
+				local vs = cell:getVehicles()
+				local it = vs:iterator()
+				while it:hasNext() do
+					local other = it:next()
+					nearby[#nearby + 1] = {
+						id = other.getId and other:getId() or nil,
+						script = other:getScript() and other:getScript():getName() or nil,
+						x = other:getX(),
+						y = other:getY(),
+					}
+				end
+			end
+
+			local activeModel = CrawlerDozer.BladeAnim and CrawlerDozer.BladeAnim.getActiveModelId and CrawlerDozer.BladeAnim.getActiveModelId(v) or nil
+			local angle = CrawlerDozer.BladeAnim and CrawlerDozer.BladeAnim.getAngle and CrawlerDozer.BladeAnim.getAngle(v) or nil
+			local moving = CrawlerDozer.BladeAnim and CrawlerDozer.BladeAnim.isMoving and CrawlerDozer.BladeAnim.isMoving(v) or nil
+			local out = {
+				ok = true,
+				vehicleId = v.getId and v:getId() or nil,
+				bladeHeight = CrawlerDozer.bladeHeight and CrawlerDozer.bladeHeight(v) or nil,
+				activeModel = activeModel,
+				angle = angle,
+				moving = moving,
+				modelsErr = modelsErr,
+				modelsDirectType = type(modelsDirect),
+				modelsDirectNil = modelsDirect == nil,
+				forceHide = forceHide,
+				hideTried = hideTried,
+				modelCount = #modelsOut,
+				models = modelsOut,
+				scriptModelCount = #scriptModels,
+				scriptModels = scriptModels,
+				slotErr = slotErr,
+				subCount = #subOut,
+				subs = subOut,
+				nearbyCount = #nearby,
+				nearby = nearby,
+			}
+			print(string.format(
+				"[CrawlerDozer] blade_models vid=%s height=%s active=%s angle=%s models=%d bladeModels=%d subs=%d",
+				tostring(out.vehicleId),
+				tostring(out.bladeHeight),
+				tostring(out.activeModel),
+				tostring(out.angle),
+				out.modelCount,
+				(function()
+					local n = 0
+					for _, e in ipairs(modelsOut) do
+						if e.partId == "Blade" then n = n + 1 end
+					end
+					return n
+				end)(),
+				out.subCount
+			))
+			for _, e in ipairs(modelsOut) do
+				if e.partId == "Blade" then
+					local sm = e.scriptModel or {}
+					local r = sm.rotate or {}
+					local o = sm.offset or {}
+					print(string.format(
+						"[CrawlerDozer] blade_models VISIBLE part=Blade id=%s rot=%.1f off=%.4f,%.4f,%.4f",
+						tostring(sm.id),
+						tonumber(r.x) or -999,
+						tonumber(o.x) or -999,
+						tonumber(o.y) or -999,
+						tonumber(o.z) or -999
+					))
+				end
+			end
+			return out
+		end)
 		print("[CrawlerDozer] enter_debug hooks registered (incl purge, toggle_blade, show_driver_seat)")
 	end
 end

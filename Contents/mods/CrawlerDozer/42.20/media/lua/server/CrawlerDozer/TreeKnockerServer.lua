@@ -3,6 +3,7 @@
 
 require "CrawlerDozer/CrawlerDozerConfig"
 require "CrawlerDozer/TreeKnockLoot"
+require "CrawlerDozer/ServerUtil"
 
 CrawlerDozer = CrawlerDozer or {}
 CrawlerDozer.Server = CrawlerDozer.Server or {}
@@ -27,13 +28,9 @@ local SMALL_STONE_NAMES = {
 	LimestoneBoulder = true,
 }
 
-local function playerIsDriver(player, vehicle)
-	return player and vehicle and CrawlerDozer.isDozer(vehicle) and vehicle:getDriver() == player
-end
-
 function CrawlerDozer.Server.setBlade(player, vehicleId, height)
 	local vehicle = getVehicleById(vehicleId)
-	if not playerIsDriver(player, vehicle) then
+	if not CrawlerDozer.Server.playerIsDriver(player, vehicle) then
 		return
 	end
 	local nextHeight = CrawlerDozer.normalizeBladeHeight(height) or CrawlerDozer.BLADE_HEIGHT_UP
@@ -47,60 +44,25 @@ function CrawlerDozer.Server.setBlade(player, vehicleId, height)
 end
 
 
-local function findTree(sq)
-	if not sq then
-		return nil
-	end
-	if sq.getTree then
-		local tree = sq:getTree()
-		if tree then
-			return tree
-		end
-	end
-	local objs = sq:getObjects()
-	for i = 0, objs:size() - 1 do
-		local obj = objs:get(i)
-		if instanceof(obj, "IsoTree") then
-			return obj
-		end
-	end
-	return nil
-end
-
 local bladeScratch = Vector3f.new()
 
-local function gearNumber(vehicle)
-	if vehicle and vehicle.getTransmissionNumber then
-		return vehicle:getTransmissionNumber() or 0
-	end
-	return 0
-end
-
--- Active push stays valid while dig blade, forward gear band, and blade stay near the trunk.
 local function pushStillValid(vehicle, args)
-	if not vehicle or not args then
+	if not args then
 		return false
 	end
-	if not CrawlerDozer.bladeDig(vehicle) or not vehicle:isEngineRunning() then
-		return false
-	end
-	if gearNumber(vehicle) < 0 then
-		return false
-	end
-	local speed = CrawlerDozer.forwardKmh(vehicle)
-	if speed < CrawlerDozer.PUSH_REVERSE_KMH or speed > CrawlerDozer.KNOCK_SPEED_MAX then
-		return false
-	end
-	local blade = vehicle:getAttachmentWorldPos("blade", bladeScratch)
-	if not blade then
-		return false
-	end
-	return CrawlerDozer.bladeNearTrunk(blade, args.x, args.y, CrawlerDozer.PUSH_CONTACT_SERVER_HALF)
+	local blade = vehicle and vehicle:getAttachmentWorldPos("blade", bladeScratch) or nil
+	return CrawlerDozer.treePushStillValid(
+		vehicle,
+		args.x,
+		args.y,
+		CrawlerDozer.PUSH_CONTACT_SERVER_HALF,
+		blade
+	)
 end
 
 function CrawlerDozer.Server.cancelPush(player, args)
 	local vehicle = getVehicleById(args.vehicle)
-	if not playerIsDriver(player, vehicle) then
+	if not CrawlerDozer.Server.playerIsDriver(player, vehicle) then
 		return
 	end
 	pushes[args.vehicle] = nil
@@ -110,7 +72,7 @@ end
 -- and resets when the tree changes or the reports gap out.
 function CrawlerDozer.Server.pushTree(player, args)
 	local vehicle = getVehicleById(args.vehicle)
-	if not playerIsDriver(player, vehicle) then
+	if not CrawlerDozer.Server.playerIsDriver(player, vehicle) then
 		return
 	end
 	if not pushStillValid(vehicle, args) then
@@ -134,7 +96,7 @@ function CrawlerDozer.Server.pushTree(player, args)
 
 	local cell = getCell()
 	local sq = cell and cell:getGridSquare(args.x, args.y, args.z) or nil
-	local tree = findTree(sq)
+	local tree = CrawlerDozer.treeOnSquare(sq)
 	local size = tree and tree.getSize and tree:getSize() or 4
 	pushes[args.vehicle] = {
 		x = args.x,
@@ -146,10 +108,10 @@ function CrawlerDozer.Server.pushTree(player, args)
 	}
 end
 
-local function tellDriver(player, spriteName, foliageName, x, y, z, dirX, dirY)
+local function tellDriver(player, spriteName, foliageName, x, y, z, dirX, dirY, fallMs)
 	-- Local authority (SP / listen host) draws here; dedicated sends to the driver.
 	if CrawlerDozer.Fx then
-		CrawlerDozer.Fx.start(spriteName, x, y, z, dirX, dirY, foliageName)
+		CrawlerDozer.Fx.start(spriteName, x, y, z, dirX, dirY, foliageName, fallMs)
 	end
 	if isServer() then
 		sendServerCommand(player, CrawlerDozer.MODULE, "treeFell", {
@@ -160,13 +122,14 @@ local function tellDriver(player, spriteName, foliageName, x, y, z, dirX, dirY)
 			z = z,
 			dirX = dirX,
 			dirY = dirY,
+			fallMs = fallMs,
 		})
 	end
 end
 
 function CrawlerDozer.Server.knockTree(player, args)
 	local vehicle = getVehicleById(args.vehicle)
-	if not playerIsDriver(player, vehicle) then
+	if not CrawlerDozer.Server.playerIsDriver(player, vehicle) then
 		return
 	end
 	if not pushStillValid(vehicle, args) then
@@ -192,12 +155,14 @@ function CrawlerDozer.Server.knockTree(player, args)
 		return
 	end
 	local sq = cell:getGridSquare(args.x, args.y, args.z)
-	local tree = findTree(sq)
+	local tree = CrawlerDozer.treeOnSquare(sq)
 	if not tree then
 		pushes[args.vehicle] = nil
 		return
 	end
 
+	local size = tree.getSize and tree:getSize() or 4
+	local fallMs = CrawlerDozer.fallMsForSize(size)
 	local sprite = tree:getSprite()
 	local spriteName = sprite and sprite:getName() or nil
 	-- Seasonal canopy is the first attached sprite (IsoTree.render foliageTexture).
@@ -210,14 +175,14 @@ function CrawlerDozer.Server.knockTree(player, args)
 	pushes[args.vehicle] = nil
 
 	table.insert(pendingLoot, {
-		due = now + CrawlerDozer.FALL_MS,
+		due = now + fallMs,
 		x = args.x,
 		y = args.y,
 		z = args.z,
 		sprite = spriteName,
 		yield = yield,
 	})
-	tellDriver(player, spriteName, foliageName, args.x, args.y, args.z, args.dirX or 0, args.dirY or 1)
+	tellDriver(player, spriteName, foliageName, args.x, args.y, args.z, args.dirX or 0, args.dirY or 1, fallMs)
 end
 
 local function squareAlreadyDirt(sq)
@@ -316,7 +281,7 @@ end
 
 function CrawlerDozer.Server.scrapeDirt(player, args)
 	local vehicle = getVehicleById(args.vehicle)
-	if not playerIsDriver(player, vehicle) then
+	if not CrawlerDozer.Server.playerIsDriver(player, vehicle) then
 		return
 	end
 	if not CrawlerDozer.bladeDig(vehicle) then
@@ -676,7 +641,7 @@ end
 
 function CrawlerDozer.Server.smashBlade(player, args)
 	local vehicle = getVehicleById(args.vehicle)
-	if not playerIsDriver(player, vehicle) then
+	if not CrawlerDozer.Server.playerIsDriver(player, vehicle) then
 		return
 	end
 	if not CrawlerDozer.bladePlowReady(vehicle) then

@@ -15,18 +15,7 @@ local lastUpdateMs = 0
 local trackedVehicleId = nil
 
 local function sendAuth(command, args)
-	local player = getPlayer()
-	if not player then
-		return
-	end
-	if isClient() then
-		sendClientCommand(player, CrawlerDozer.MODULE, command, args)
-		return
-	end
-	local fn = CrawlerDozer.Server and CrawlerDozer.Server[command]
-	if fn then
-		fn(player, args)
-	end
+	CrawlerDozer.sendClientAuth(command, args)
 end
 
 local function resetLocal()

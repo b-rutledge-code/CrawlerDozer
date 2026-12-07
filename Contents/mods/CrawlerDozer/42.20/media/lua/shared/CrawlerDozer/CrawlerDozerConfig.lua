@@ -51,8 +51,11 @@ CrawlerDozer.KNOCK_SPEED_MAX = 5
 -- Push hold scales with IsoTree:getSize() (1–8): size * this, floored by PUSH_MS_MIN.
 CrawlerDozer.PUSH_MS_PER_SIZE = 500
 CrawlerDozer.PUSH_MS_MIN = 1000
--- Tip-over draw, then logs land.
-CrawlerDozer.FALL_MS = 1200
+-- Tip-over / fall SFX reference: masters bake the ground impact at this offset.
+-- Live tip-over and loot delay use fallMsForSize; pitch = FALL_MS_REF / fallMs.
+CrawlerDozer.FALL_MS_REF = 1200
+CrawlerDozer.FALL_MS_MIN = 700
+CrawlerDozer.FALL_MS_PER_SIZE_STEP = 186
 -- applyImpulseFromHitPlant mul. Velocity * this * mass, opposed, once per tick
 -- while the push is held so crawl speed bleeds and the gas has to stay down.
 CrawlerDozer.PUSH_IMPULSE = 0.03
@@ -260,8 +263,9 @@ CrawlerDozer.SOUND_BLADE_LOWER = "CrawlerDozerBladeLower"
 CrawlerDozer.SOUND_TREE_CREAK = "CrawlerDozerTreeCreak"
 CrawlerDozer.SOUND_TREE_SHAKE = "CrawlerDozerTreeShake"
 CrawlerDozer.SOUND_WOOD_SNAP = "CrawlerDozerWoodSnap"
--- Tip-over clip; its ground impact sits FALL_MS after the clip start.
-CrawlerDozer.SOUND_TREE_FALL = "CrawlerDozerTreeFall"
+-- Tip-over clips (VNK / Mark Hall); each knock picks one at random.
+CrawlerDozer.SOUND_TREE_FALL_01 = "CrawlerDozerTreeFall01"
+CrawlerDozer.SOUND_TREE_FALL_02 = "CrawlerDozerTreeFall02"
 CrawlerDozer.SOUND_TREE_FALL_VOL = 1.0
 -- Diesel loop: RPM maps getEngineSpeed() 0..7000 into pitch/volume.
 CrawlerDozer.SOUND_ENGINE_RPM_MAX = 7000
@@ -287,6 +291,84 @@ CrawlerDozer.SOUND_WOOD_SNAP_FRAC = 0.75
 
 function CrawlerDozer.isDozer(vehicle)
 	return vehicle and vehicle:getScript() and vehicle:getScript():getName() == CrawlerDozer.SCRIPT
+end
+
+function CrawlerDozer.vehicleId(vehicle)
+	if vehicle and vehicle.getId then
+		return vehicle:getId()
+	end
+	return tostring(vehicle)
+end
+
+-- SP calls Server[command] locally; MP sends the same command to authority.
+function CrawlerDozer.sendClientAuth(command, args)
+	local player = getPlayer()
+	if not player or not command then
+		return
+	end
+	if isClient() then
+		sendClientCommand(player, CrawlerDozer.MODULE, command, args)
+		return
+	end
+	local fn = CrawlerDozer.Server and CrawlerDozer.Server[command]
+	if fn then
+		fn(player, args)
+	end
+end
+
+function CrawlerDozer.treeOnSquare(sq)
+	if not sq then
+		return nil
+	end
+	if sq.getTree then
+		local tree = sq:getTree()
+		if tree then
+			return tree
+		end
+	end
+	local objs = sq:getObjects()
+	for i = 0, objs:size() - 1 do
+		local obj = objs:get(i)
+		if instanceof(obj, "IsoTree") then
+			return obj
+		end
+	end
+	return nil
+end
+
+function CrawlerDozer.gearNumber(vehicle)
+	if vehicle and vehicle.getTransmissionNumber then
+		return vehicle:getTransmissionNumber() or 0
+	end
+	return 0
+end
+
+local treePushBladeScratch = Vector3f.new()
+
+-- Active tree push stays valid while dig blade, forward gear band, and blade near trunk.
+-- contactHalf differs client (PUSH_CONTACT_HALF) vs server (PUSH_CONTACT_SERVER_HALF).
+function CrawlerDozer.treePushStillValid(vehicle, x, y, contactHalf, bladePos)
+	if not vehicle or x == nil or y == nil then
+		return false
+	end
+	if not CrawlerDozer.bladeDig(vehicle) or not vehicle:isEngineRunning() then
+		return false
+	end
+	if CrawlerDozer.gearNumber(vehicle) < 0 then
+		return false
+	end
+	local speed = CrawlerDozer.forwardKmh(vehicle)
+	if speed < CrawlerDozer.PUSH_REVERSE_KMH or speed > CrawlerDozer.KNOCK_SPEED_MAX then
+		return false
+	end
+	local blade = bladePos
+	if not blade then
+		blade = vehicle:getAttachmentWorldPos("blade", treePushBladeScratch)
+	end
+	if not blade then
+		return false
+	end
+	return CrawlerDozer.bladeNearTrunk(blade, x, y, contactHalf)
 end
 
 function CrawlerDozer.bladeAngleForHeight(height)
@@ -557,19 +639,30 @@ function CrawlerDozer.bladeNearFenceEdge(bladeX, bladeY, obj, half)
 	return best <= limit
 end
 
--- Hold time before knock. Size 1 = 1s, size 4 = 2s, size 8 = 4s.
-function CrawlerDozer.pushMsForSize(size)
+local function clampTreeSize(size)
 	local s = tonumber(size) or 4
 	if s < 1 then
-		s = 1
+		return 1
 	elseif s > 8 then
-		s = 8
+		return 8
 	end
+	return s
+end
+
+-- Hold time before knock. Size 1 = 1s, size 4 = 2s, size 8 = 4s.
+function CrawlerDozer.pushMsForSize(size)
+	local s = clampTreeSize(size)
 	local ms = s * CrawlerDozer.PUSH_MS_PER_SIZE
 	if ms < CrawlerDozer.PUSH_MS_MIN then
 		return CrawlerDozer.PUSH_MS_MIN
 	end
 	return ms
+end
+
+-- Tip-over + SFX duration. Size 1 ≈ 700 ms, size 8 ≈ 2000 ms.
+function CrawlerDozer.fallMsForSize(size)
+	local s = clampTreeSize(size)
+	return CrawlerDozer.FALL_MS_MIN + (s - 1) * CrawlerDozer.FALL_MS_PER_SIZE_STEP
 end
 
 -- getCurrentSteering: positive = left turn (approaches -clientControls.steering).
@@ -823,6 +916,47 @@ local function proxStamp()
 		return core:getFrameCounter()
 	end
 	return getTimestampMs()
+end
+
+-- Shared cell dozer list for BladeAnim / TrackAnim / Sound.
+-- Present: one walk per frame (proxStamp). Empty: probe again after 500 ms.
+local CELL_DOZER_EMPTY_MS = 500
+local cellDozerCache = { stamp = nil, emptyUntil = nil, list = nil, hasDozers = false }
+
+function CrawlerDozer.getCellDozers(cell)
+	if not cell then
+		return {}
+	end
+	local now = getTimestampMs()
+	if cellDozerCache.list then
+		if cellDozerCache.hasDozers then
+			if cellDozerCache.stamp == proxStamp() then
+				return cellDozerCache.list
+			end
+		elseif cellDozerCache.emptyUntil and now < cellDozerCache.emptyUntil then
+			return cellDozerCache.list
+		end
+	end
+	local list = {}
+	local vehicles = cell:getVehicles()
+	if vehicles then
+		local it = vehicles:iterator()
+		while it:hasNext() do
+			local vehicle = it:next()
+			if CrawlerDozer.isDozer(vehicle) then
+				list[#list + 1] = vehicle
+			end
+		end
+	end
+	cellDozerCache.list = list
+	cellDozerCache.stamp = proxStamp()
+	cellDozerCache.hasDozers = #list > 0
+	if cellDozerCache.hasDozers then
+		cellDozerCache.emptyUntil = nil
+	else
+		cellDozerCache.emptyUntil = now + CELL_DOZER_EMPTY_MS
+	end
+	return list
 end
 
 local function squareHasStandingTree(sq)

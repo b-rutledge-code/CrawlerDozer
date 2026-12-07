@@ -53,7 +53,10 @@ function CrawlerDozer.Init.Sprocket(vehicle, part)
 end
 
 function CrawlerDozer.Init.Blade(vehicle, part)
-	part:setModelVisible(CrawlerDozer.bladeModelForHeight(CrawlerDozer.bladeHeight(vehicle)), true)
+	local active = CrawlerDozer.bladeModelForHeight(CrawlerDozer.bladeHeight(vehicle))
+	for _, modelId in ipairs(CrawlerDozer.BLADE_ALL_MODELS) do
+		part:setModelVisible(modelId, modelId == active)
+	end
 end
 
 function CrawlerDozer.Init.Tire(vehicle, part)

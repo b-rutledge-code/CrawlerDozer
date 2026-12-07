@@ -154,7 +154,7 @@ module Base
 		}
 	}
 
-	sound CrawlerDozerTreeFall
+	sound CrawlerDozerTreeFall01
 	{
 		category = Vehicle,
 		clip
@@ -163,6 +163,11 @@ module Base
 			volume = 1.0,
 			distanceMax = 200,
 		}
+	}
+
+	sound CrawlerDozerTreeFall02
+	{
+		category = Vehicle,
 		clip
 		{
 			file = media/sound/crawlerdozer_tree_fall_02.ogg,

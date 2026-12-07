@@ -8,13 +8,7 @@ CrawlerDozer.BladeAnim = CrawlerDozer.BladeAnim or {}
 
 local poseById = {}
 local slotOwner = {}
-
-local function vehicleId(vehicle)
-	if vehicle.getId then
-		return vehicle:getId()
-	end
-	return tostring(vehicle)
-end
+local VIS_SYNC_MS = 1500
 
 local function onDedicatedServer()
 	return isServer() and not isClient()
@@ -45,19 +39,85 @@ local function writeModelAngle(scriptPart, modelId, angle)
 	model:getRotate():set(angle, 0, 0)
 end
 
-local function syncAllVisibility(part, activeModel)
+-- ModelInfo.part / .scriptModel are public Java fields but not Lua-indexable
+-- ("attempted index: part of non-table"). Read them via debug reflection.
+local function classField(obj, name)
+	if not obj or not getNumClassFields or not getClassField or not getClassFieldVal then
+		return nil
+	end
+	local ok, n = pcall(getNumClassFields, obj)
+	if not ok or not n then
+		return nil
+	end
+	for i = 0, n - 1 do
+		local okF, f = pcall(getClassField, obj, i)
+		if okF and f and f.getName and f:getName() == name then
+			local okV, val = pcall(getClassFieldVal, obj, f)
+			if okV then
+				return val
+			end
+			return nil
+		end
+	end
+	return nil
+end
+
+-- Hide every Blade ModelInfo whose scriptModel id is not activeModel.
+-- After a script reload, part:setModelVisible(id, false) only matches *current*
+-- part/scriptModel object identity and leaves stale PoseUp/Default/PoseDig drawing.
+-- Match by part id string (stale ModelInfo.part != live getPartById), then
+-- ArrayList:remove(info) + ModelManager rebuild.
+local function syncAllVisibility(vehicle, part, activeModel)
+	if not vehicle or not part or not activeModel then
+		return
+	end
+	local bladePartId = CrawlerDozer.BLADE_PART
+	local models = classField(vehicle, "models") or vehicle.models
+	local stripped = false
+	if models and models.size then
+		for i = models:size() - 1, 0, -1 do
+			local info = models:get(i)
+			local infoPart = classField(info, "part")
+			local infoPartId = infoPart and infoPart.getId and infoPart:getId() or nil
+			local sm = classField(info, "scriptModel")
+			if infoPartId == bladePartId and sm then
+				local id = sm.getId and sm:getId() or nil
+				if id and id ~= activeModel then
+					models:remove(info)
+					stripped = true
+				end
+			end
+		end
+	end
+	if stripped and ModelManager and ModelManager.instance then
+		ModelManager.instance:Remove(vehicle)
+		ModelManager.instance:addVehicle(vehicle)
+	end
 	for _, modelId in ipairs(CrawlerDozer.BLADE_ALL_MODELS) do
 		part:setModelVisible(modelId, modelId == activeModel)
 	end
 end
 
-local function guardVisibility(part, activeModel)
-	part:setModelVisible(activeModel, true)
-	for _, modelId in ipairs(CrawlerDozer.BLADE_REST_MODELS) do
-		if modelId ~= activeModel then
-			part:setModelVisible(modelId, false)
-		end
+local function markVisibilitySynced(pose, part, activeModel)
+	pose.lastSyncedModel = activeModel
+	pose.lastSyncedPart = part
+	pose.lastSyncMs = getTimestampMs()
+end
+
+local function syncVisibilityIfNeeded(vehicle, pose, part)
+	if not part or not pose.activeModel then
+		return
 	end
+	local now = getTimestampMs()
+	local due = not pose.lastSyncMs or (now - pose.lastSyncMs) >= VIS_SYNC_MS
+	if pose.lastSyncedModel == pose.activeModel
+		and pose.lastSyncedPart == part
+		and not due
+	then
+		return
+	end
+	syncAllVisibility(vehicle, part, pose.activeModel)
+	markVisibilitySynced(pose, part, pose.activeModel)
 end
 
 local function targetAngle(vehicle)
@@ -79,14 +139,15 @@ local function releaseSlot(vehicle, pose)
 	if not pose.slotId then
 		return
 	end
-	local id = vehicleId(vehicle)
+	local id = CrawlerDozer.vehicleId(vehicle)
 	clearSlotOwner(pose.slotId, id)
 	pose.slotId = nil
 	local restModel = CrawlerDozer.bladeModelForHeight(CrawlerDozer.bladeHeight(vehicle))
 	pose.activeModel = restModel
 	local part = vehicle:getPartById(CrawlerDozer.BLADE_PART)
 	if part then
-		syncAllVisibility(part, restModel)
+		syncAllVisibility(vehicle, part, restModel)
+		markVisibilitySynced(pose, part, restModel)
 	end
 end
 
@@ -128,14 +189,15 @@ local function bindLiveSlot(vehicle, pose, slotId)
 		return
 	end
 	writeModelAngle(scriptPart, pose.activeModel, pose.angle)
-	syncAllVisibility(part, pose.activeModel)
+	syncAllVisibility(vehicle, part, pose.activeModel)
+	markVisibilitySynced(pose, part, pose.activeModel)
 end
 
 local function ensureLiveSlot(vehicle, pose)
 	if pose.slotId then
 		return pose.slotId
 	end
-	local id = vehicleId(vehicle)
+	local id = CrawlerDozer.vehicleId(vehicle)
 	local slotId = acquireSlot(id)
 	if slotId then
 		bindLiveSlot(vehicle, pose, slotId)
@@ -143,14 +205,15 @@ local function ensureLiveSlot(vehicle, pose)
 		pose.activeModel = CrawlerDozer.bladeModelForHeight(CrawlerDozer.bladeHeight(vehicle))
 		local part = vehicle:getPartById(CrawlerDozer.BLADE_PART)
 		if part then
-			syncAllVisibility(part, pose.activeModel)
+			syncAllVisibility(vehicle, part, pose.activeModel)
+			markVisibilitySynced(pose, part, pose.activeModel)
 		end
 	end
 	return pose.slotId
 end
 
 local function writeAngle(vehicle, angle)
-	local pose = poseById[vehicleId(vehicle)]
+	local pose = poseById[CrawlerDozer.vehicleId(vehicle)]
 	if not pose or not pose.slotId or not pose.activeModel then
 		return
 	end
@@ -167,7 +230,7 @@ end
 
 
 local function poseFor(vehicle)
-	local id = vehicleId(vehicle)
+	local id = CrawlerDozer.vehicleId(vehicle)
 	local pose = poseById[id]
 	if not pose then
 		local target = targetAngle(vehicle)
@@ -186,7 +249,8 @@ local function poseFor(vehicle)
 			pose.activeModel = CrawlerDozer.bladeModelForHeight(CrawlerDozer.bladeHeight(vehicle))
 			local part = vehicle:getPartById(CrawlerDozer.BLADE_PART)
 			if part then
-				syncAllVisibility(part, pose.activeModel)
+				syncAllVisibility(vehicle, part, pose.activeModel)
+				markVisibilitySynced(pose, part, pose.activeModel)
 			end
 		end
 	else
@@ -199,7 +263,7 @@ function CrawlerDozer.BladeAnim.getAngle(vehicle)
 	if not vehicle then
 		return 0
 	end
-	local pose = poseById[vehicleId(vehicle)]
+	local pose = poseById[CrawlerDozer.vehicleId(vehicle)]
 	if pose then
 		return pose.angle
 	end
@@ -210,7 +274,7 @@ function CrawlerDozer.BladeAnim.isMoving(vehicle)
 	if not vehicle then
 		return false
 	end
-	local pose = poseById[vehicleId(vehicle)]
+	local pose = poseById[CrawlerDozer.vehicleId(vehicle)]
 	if not pose then
 		return false
 	end
@@ -221,7 +285,7 @@ function CrawlerDozer.BladeAnim.getActiveModelId(vehicle)
 	if not vehicle then
 		return nil
 	end
-	local pose = poseById[vehicleId(vehicle)]
+	local pose = poseById[CrawlerDozer.vehicleId(vehicle)]
 	if pose and pose.activeModel then
 		return pose.activeModel
 	end
@@ -274,13 +338,11 @@ local function updateDozer(vehicle, dt)
 	if CrawlerDozer.Sound and CrawlerDozer.Sound.onBladeMove then
 		CrawlerDozer.Sound.onBladeMove(vehicle, moving, pose.target < pose.angle)
 	end
-	if pose.slotId then
+	if moving and pose.slotId then
 		writeAngle(vehicle, pose.angle)
 	end
 	local part = vehicle:getPartById(CrawlerDozer.BLADE_PART)
-	if part and pose.activeModel then
-		guardVisibility(part, pose.activeModel)
-	end
+	syncVisibilityIfNeeded(vehicle, pose, part)
 end
 
 local function onTick()
@@ -295,10 +357,7 @@ local function onTick()
 	if not cell then
 		return
 	end
-	local vehicles = cell:getVehicles()
-	if not vehicles then
-		return
-	end
+	local dozers = CrawlerDozer.getCellDozers(cell)
 	local dt = 1 / 60
 	if GameTime and GameTime.getInstance then
 		local gt = GameTime:getInstance()
@@ -307,14 +366,11 @@ local function onTick()
 		end
 	end
 	local seen = {}
-	local it = vehicles:iterator()
-	while it:hasNext() do
-		local vehicle = it:next()
-		if CrawlerDozer.isDozer(vehicle) then
-			local id = vehicleId(vehicle)
-			seen[id] = true
-			updateDozer(vehicle, dt)
-		end
+	for i = 1, #dozers do
+		local vehicle = dozers[i]
+		local id = CrawlerDozer.vehicleId(vehicle)
+		seen[id] = true
+		updateDozer(vehicle, dt)
 	end
 	for id, pose in pairs(poseById) do
 		if not seen[id] then

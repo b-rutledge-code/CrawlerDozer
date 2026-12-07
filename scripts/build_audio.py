@@ -288,27 +288,26 @@ def main() -> int:
         fade_in_s=0.005,
         fade_out_s=0.08,
     )
-    # Tree fall placeholders. Each clip starts 1.2 s before its ground impact
-    # (master onsets 1.53 s and 2.38 s) so the hit lands as the tip-over ends
-    # (CrawlerDozer.FALL_MS), and ends where the tail drops under -50 dB.
-    # The impact transient sets the level: both clips land on the peak ceiling.
+    # Tree fall. Masters are already cut so the ground impact sits at 1.2 s
+    # (CrawlerDozer.FALL_MS_REF; live tip-over pitches to fallMsForSize). 01 = VNK, 02 = Hall.
+    # Impact transient sets the level: both clips land on the peak ceiling.
     build_one(
         "trees/tree_falling_and_hit_01.wav",
         "crawlerdozer_tree_fall_01.ogg",
-        start_s=0.33,
-        end_s=3.90,
+        start_s=0.0,
+        end_s=None,
         target_rms_db=-24.0,
-        fade_in_s=0.03,
-        fade_out_s=0.50,
+        fade_in_s=0.02,
+        fade_out_s=0.35,
     )
     build_one(
         "trees/tree_falling_and_hit_02.wav",
         "crawlerdozer_tree_fall_02.ogg",
-        start_s=1.18,
-        end_s=4.05,
+        start_s=0.0,
+        end_s=None,
         target_rms_db=-24.0,
-        fade_in_s=0.03,
-        fade_out_s=0.50,
+        fade_in_s=0.02,
+        fade_out_s=0.45,
     )
 
     print(f"\nWrote OGGs to {OUT}")

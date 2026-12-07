@@ -27,20 +27,18 @@ local alignYawSigns = {}
 local pullingVid = nil
 -- Client-local rip progress while reeling a security screen (seconds).
 local screenRipProgress = {}
+-- Short-lived carrying-dozer lookup for OnPlayerUpdate.
+local CARRY_CACHE_MS = 250
+local carryCache = { at = 0, dozer = nil, empty = true }
+
+local function invalidateCarryCache()
+	carryCache.at = 0
+	carryCache.dozer = nil
+	carryCache.empty = true
+end
 
 local function sendAuth(command, args)
-	local player = getPlayer()
-	if not player then
-		return
-	end
-	if isClient() then
-		sendClientCommand(player, CrawlerDozer.MODULE, command, args)
-		return
-	end
-	local fn = CrawlerDozer.Server and CrawlerDozer.Server[command]
-	if fn then
-		fn(player, args)
-	end
+	CrawlerDozer.sendClientAuth(command, args)
 end
 
 local function halo(player, text)
@@ -278,11 +276,14 @@ function ISWinchAction:complete()
 	local vid = self.dozer:getId()
 	if self.kind == "grab" then
 		sendAuth("grabWinch", { vehicle = vid })
+		invalidateCarryCache()
 	elseif self.kind == "stow" then
 		sendAuth("dropWinch", { vehicle = vid })
+		invalidateCarryCache()
 		halo(self.character, "Winch line stowed")
 	elseif self.kind == "hook" then
 		sendAuth("hookWinch", { vehicle = vid, target = self.target:getId() })
+		invalidateCarryCache()
 		halo(self.character, "Winch hooked")
 	elseif self.kind == "hookAnchor" then
 		local args = {
@@ -295,6 +296,7 @@ function ISWinchAction:complete()
 			args.north = self.anchorNorth
 		end
 		sendAuth("hookWinchAnchor", args)
+		invalidateCarryCache()
 		halo(self.character, "Winch hooked")
 	elseif self.kind == "smashScreenGlass" then
 		sendAuth("smashWinchScreenGlass", {
@@ -483,6 +485,11 @@ end
 
 -- --- Radial menu (vehicles / dozer only; world anchors use right-click) ------------
 
+local WINCH_ICON_HOOK_ON = "media/ui/crawlerdozer/cd_winch_hook_on.png"
+local WINCH_ICON_HOOK_OFF = "media/ui/crawlerdozer/cd_winch_hook_off.png"
+local WINCH_ICON_REEL_ON = "media/ui/crawlerdozer/cd_winch_reel_on.png"
+local WINCH_ICON_REEL_OFF = "media/ui/crawlerdozer/cd_winch_reel_off.png"
+
 local function nearWinch(player, vehicle)
 	local fairDist = CrawlerDozer.winchDistToPlayer(vehicle, player)
 	if fairDist <= CrawlerDozer.WINCH_GRAB_DIST then
@@ -499,7 +506,7 @@ local function addWinchOutsideSlices(menu, player, vehicle)
 		if state == CrawlerDozer.WINCH_STATE_STOWED and near then
 			menu:addSlice(
 				"Grab Winch Line",
-				getTexture("media/ui/ZoomIn.png"),
+				getTexture(WINCH_ICON_HOOK_ON),
 				function()
 					queueWinchAction(player, vehicle, "grab")
 				end
@@ -510,20 +517,11 @@ local function addWinchOutsideSlices(menu, player, vehicle)
 				if near then
 					menu:addSlice(
 						"Stow Winch Line",
-						getTexture("media/ui/ZoomOut.png"),
+						getTexture(WINCH_ICON_HOOK_OFF),
 						function()
 							queueWinchAction(player, vehicle, "stow")
 						end
 					)
-				end
-				-- Near the dozer, V still offers garage-door hooks (walk closes to pull side).
-				local garage, inRange = CrawlerDozer.findNearestWinchGarageDoor(vehicle, player, 10)
-				if garage and inRange then
-					menu:addSlice("Hook Winch to Garage Door", getTexture("media/ui/ZoomIn.png"), function()
-						queueAnchorHook(player, vehicle, "garage", garage)
-					end)
-				elseif garage then
-					menu:addSlice("Garage door is out of winch cable range", getTexture("media/ui/ZoomOut.png"), nil)
 				end
 			end
 		end
@@ -537,7 +535,7 @@ local function addWinchOutsideSlices(menu, player, vehicle)
 		if attach and hitchDist <= CrawlerDozer.WINCH_HOOK_DIST then
 			menu:addSlice(
 				"Unhook Winch",
-				getTexture("media/ui/ZoomOut.png"),
+				getTexture(WINCH_ICON_HOOK_OFF),
 				function()
 					queueWinchAction(player, hookedDozer, "unhookOutside", vehicle)
 				end
@@ -566,7 +564,7 @@ local function addWinchOutsideSlices(menu, player, vehicle)
 	end
 	menu:addSlice(
 		"Hook Winch",
-		getTexture("media/ui/ZoomIn.png"),
+		getTexture(WINCH_ICON_HOOK_ON),
 		function()
 			queueWinchAction(player, carrying, "hook", vehicle)
 		end
@@ -615,7 +613,7 @@ local function addWinchInsideSlices(menu, player, vehicle)
 	if w.reeling then
 		menu:addSlice(
 			"Stop Reeling",
-			getTexture("media/ui/ZoomOut.png"),
+			getTexture(WINCH_ICON_REEL_OFF),
 			function()
 				CrawlerDozer.stopWinchReel(player, vehicle)
 			end
@@ -623,7 +621,7 @@ local function addWinchInsideSlices(menu, player, vehicle)
 	else
 		menu:addSlice(
 			"Reel In",
-			getTexture("media/ui/ZoomIn.png"),
+			getTexture(WINCH_ICON_REEL_ON),
 			function()
 				CrawlerDozer.startWinchReel(player, vehicle)
 			end
@@ -924,11 +922,36 @@ Events.OnFillWorldObjectContextMenu.Add(onFillWinchContextMenu)
 
 -- --- Carry clamp / auto-drop -------------------------------------------------------
 
+local function cachedCarryingDozer(player)
+	local now = getTimestampMs()
+	local pid = CrawlerDozer.playerWinchId(player)
+	if carryCache.at > 0 and (now - carryCache.at) < CARRY_CACHE_MS then
+		if carryCache.empty then
+			return nil
+		end
+		local dozer = carryCache.dozer
+		if dozer
+			and CrawlerDozer.winchState(dozer) == CrawlerDozer.WINCH_STATE_CARRYING
+		then
+			local w = CrawlerDozer.winchMod(dozer)
+			if w and w.carrierId == pid then
+				return dozer
+			end
+		end
+	end
+	local dozer = CrawlerDozer.findCarryingDozer(player)
+	carryCache.at = now
+	carryCache.dozer = dozer
+	carryCache.empty = dozer == nil
+	return dozer
+end
+
 local function dropCarried(player, dozer, reason)
 	if not dozer then
 		return
 	end
 	sendAuth("dropWinch", { vehicle = dozer:getId() })
+	invalidateCarryCache()
 	halo(player, reason or "Dropped winch line")
 end
 
@@ -936,7 +959,7 @@ local function onPlayerUpdate(player)
 	if not player or player ~= getPlayer() then
 		return
 	end
-	local dozer = CrawlerDozer.findCarryingDozer(player)
+	local dozer = cachedCarryingDozer(player)
 	if not dozer then
 		return
 	end
@@ -2649,6 +2672,7 @@ local function onExitVehicle(character)
 	if character ~= getPlayer() then
 		return
 	end
+	invalidateCarryCache()
 	-- OnExitVehicle fires after exit; character:getVehicle() is nil.
 	if settledWinchVid then
 		local prev = getVehicleById(settledWinchVid)

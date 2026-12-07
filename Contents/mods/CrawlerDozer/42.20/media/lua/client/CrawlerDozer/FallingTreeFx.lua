@@ -127,7 +127,8 @@ function FallOverlay:render()
 	local i = 1
 	while i <= #active do
 		local fall = active[i]
-		local raw = (now - fall.startMs) / CrawlerDozer.FALL_MS
+		local fallMs = fall.fallMs or CrawlerDozer.FALL_MS_REF
+		local raw = (now - fall.startMs) / fallMs
 		if raw >= 1 then
 			table.remove(active, i)
 		else
@@ -171,12 +172,17 @@ local function ensureOverlay()
 end
 
 -- foliageName: the tree's seasonal canopy sprite (IsoTree attachedAnimSprite[0]), or nil.
-function CrawlerDozer.Fx.start(spriteName, x, y, z, dirX, dirY, foliageName)
+-- fallMs: tip-over duration; SFX pitch scales so the baked impact lands at fallMs.
+function CrawlerDozer.Fx.start(spriteName, x, y, z, dirX, dirY, foliageName, fallMs)
 	local tex = spriteTexture(spriteName)
 	if not tex then
 		return
 	end
 	local foliage = spriteTexture(foliageName)
+	local duration = tonumber(fallMs) or CrawlerDozer.FALL_MS_REF
+	if duration < 1 then
+		duration = CrawlerDozer.FALL_MS_REF
+	end
 
 	local dx = dirX or 0
 	local dy = dirY or 0
@@ -190,11 +196,12 @@ function CrawlerDozer.Fx.start(spriteName, x, y, z, dirX, dirY, foliageName)
 	local sx = screenDelta(x, y, z, dx, dy)
 	local tipSign = (sx >= 0) and 1 or -1
 
-	-- Crack, fall, and ground hit; the hit sits FALL_MS into the clip. Plays on
-	-- the dozer's emitter, the same one as the push shake, creak, and snap.
+	-- Crack/fall/hit on the dozer emitter; pitch stretches the baked FALL_MS_REF hit.
 	local player = getPlayer()
 	if player then
-		CrawlerDozer.Sound.play(player:getVehicle(), CrawlerDozer.SOUND_TREE_FALL, CrawlerDozer.SOUND_TREE_FALL_VOL)
+		local name = (ZombRand(2) == 0) and CrawlerDozer.SOUND_TREE_FALL_01 or CrawlerDozer.SOUND_TREE_FALL_02
+		local pitch = CrawlerDozer.FALL_MS_REF / duration
+		CrawlerDozer.Sound.play(player:getVehicle(), name, CrawlerDozer.SOUND_TREE_FALL_VOL, pitch)
 	end
 
 	ensureOverlay()
@@ -207,6 +214,7 @@ function CrawlerDozer.Fx.start(spriteName, x, y, z, dirX, dirY, foliageName)
 		w = tex:getWidth(),
 		h = tex:getHeight(),
 		tipSign = tipSign,
+		fallMs = duration,
 		startMs = getTimestampMs(),
 	}
 	if foliage then

@@ -16,13 +16,6 @@ local PARAM_MS = 150
 local PITCH_STEP = 0.05
 local VOL_STEP = 0.05
 
-local function vehicleId(vehicle)
-	if vehicle and vehicle.getId then
-		return vehicle:getId()
-	end
-	return tostring(vehicle)
-end
-
 local function emitterOf(vehicle)
 	if not vehicle then
 		return nil
@@ -182,15 +175,20 @@ local function ensureLoop(vehicle, st, key, soundName, scale, pitch)
 	end
 end
 
-function Sound.play(vehicle, soundName, scale)
+function Sound.play(vehicle, soundName, scale, pitch)
 	local emitter = emitterOf(vehicle)
 	if not emitter or not soundName then
 		return nil
 	end
 	local handle = emitter:playSound(soundName)
 	local gain = Sound.getGain() * (scale or 1)
-	if handle and handle ~= 0 and emitter.setVolume then
-		emitter:setVolume(handle, gain)
+	if handle and handle ~= 0 then
+		if emitter.setVolume then
+			emitter:setVolume(handle, gain)
+		end
+		if pitch and emitter.setPitch then
+			emitter:setPitch(handle, pitch)
+		end
 	end
 	return handle, gain
 end
@@ -203,7 +201,7 @@ function Sound.onBladeMove(vehicle, moving, raising)
 	if not vehicle then
 		return
 	end
-	local st = ensureState(vehicleId(vehicle))
+	local st = ensureState(CrawlerDozer.vehicleId(vehicle))
 	if not moving then
 		stopNamed(vehicle, st, "blade")
 		st.bladeRaise = nil
@@ -291,7 +289,7 @@ local function updateWinch(vehicle, st)
 end
 
 local function updateDozer(vehicle)
-	local st = ensureState(vehicleId(vehicle))
+	local st = ensureState(CrawlerDozer.vehicleId(vehicle))
 	updateEngine(vehicle, st)
 	updateTracks(vehicle, st)
 	updateScrape(vehicle, st)
@@ -326,19 +324,13 @@ local function onTick()
 	if not cell then
 		return
 	end
-	local vehicles = cell:getVehicles()
-	if not vehicles then
-		return
-	end
+	local dozers = CrawlerDozer.getCellDozers(cell)
 	local seen = {}
-	local it = vehicles:iterator()
-	while it:hasNext() do
-		local vehicle = it:next()
-		if CrawlerDozer.isDozer(vehicle) then
-			local id = vehicleId(vehicle)
-			seen[id] = true
-			updateDozer(vehicle)
-		end
+	for i = 1, #dozers do
+		local vehicle = dozers[i]
+		local id = CrawlerDozer.vehicleId(vehicle)
+		seen[id] = true
+		updateDozer(vehicle)
 	end
 	for id, _ in pairs(stateById) do
 		if not seen[id] then
