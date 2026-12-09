@@ -2,7 +2,7 @@
 
 ## What It Does
 
-Adds a Caterpillar **D4H LGP** forestry OROPS with Cat 54 winch crawler dozer (`Base.CrawlerDozer`) that the player can spawn, enter, and drive on B42.20. Slow, high-mass, thirsty (5× fuel), tank-like handling. Admin/debug spawn only in v1. Dig blade pushes trees, scrapes dirt/small rocks, and (Ground/Dig) smashes allowlisted fences; belts animate with speed; living/corpse plow + under-hull crush + left-cab dwell meter; rear winch recovers vehicles, self-recovers to size-4+ trees / ore boulders, rips metal security screens (smash glass first), and rips closed garage doors (bottom-center hook, whole multi-tile door, Disassemble scrap) out to 15 tiles. Custom diesel / track / blade / scrape / winch / tree-push audio.
+Adds a Caterpillar **D4H LGP** forestry OROPS with Cat 54 winch crawler dozer (`Base.CrawlerDozer`) that the player can find in world vehicle zones (or spawn via admin/debug), enter, and drive on B42.20. Slow, high-mass, thirsty (5× fuel), tank-like handling. Dig blade pushes trees, scrapes dirt/small rocks, and (Ground/Dig) smashes allowlisted fences; belts animate with speed; living/corpse plow + under-hull crush + left-cab dwell meter; rear winch recovers vehicles, self-recovers to size-4+ trees / ore boulders, rips metal security screens (smash glass first), and rips closed garage doors (bottom-center hook, whole multi-tile door, Disassemble scrap) out to 15 tiles. Custom diesel / track / blade / scrape / winch / tree-push audio.
 
 ## Build Support
 
@@ -11,13 +11,14 @@ Adds a Caterpillar **D4H LGP** forestry OROPS with Cat 54 winch crawler dozer (`
 ## Key Flow
 
 1. Enable the mod and load a save.
-2. Spawn with pz-dev `spawn_vehicle` (`Base.CrawlerDozer`) or debug menu.
-3. Immediately give the player a fresh vehicle key (`CrawlerDozer.enter_debug` `giveKey`, or `createVehicleKey` on that vehicle).
+2. Find a dozer in world zones (`mccoy` / `trades` / `ranger` / `carpenter` / `farm` / `junkyard`), or spawn with pz-dev `spawn_vehicle` (`Base.CrawlerDozer`) / debug menu.
+3. For debug spawns, give the player a fresh vehicle key (`CrawlerDozer.enter_debug` `giveKey`, or `createVehicleKey` on that vehicle).
 4. Enter, start engine, drive, exit.
 
 ## Key Code & APIs
 
 - **Vehicle script:** `media/scripts/vehicle_crawlerdozer.txt` — `Base.CrawlerDozer`
+- **World spawns:** `media/lua/shared/CrawlerDozer/VehicleZoneDistribution_CrawlerDozer.lua`
 - **Mesh:** `media/models_X/vehicles/vehicle_CrawlerDozer.fbx`, `vehicles_WheelCrawlerDozer.fbx`, `vehicle_CrawlerDozer_Track_{L,R}.fbx`
 - **Textures:** `media/textures/Vehicles/vehicle_crawlerdozer_{shell,mask,lights,wheel}.png`
 - **Track driver:** `media/lua/client/CrawlerDozer/TrackAnim.lua` (per-side bands from `trackRatesKmh`)

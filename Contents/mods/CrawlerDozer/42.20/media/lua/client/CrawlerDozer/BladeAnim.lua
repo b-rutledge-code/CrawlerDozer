@@ -40,9 +40,14 @@ local function writeModelAngle(scriptPart, modelId, angle)
 end
 
 -- ModelInfo.part / .scriptModel are public Java fields but not Lua-indexable
--- ("attempted index: part of non-table"). Read them via debug reflection.
+-- ("attempted index: part of non-table"). Read them via debug reflection only —
+-- getNumClassFields throws IllegalStateException when Core.debug is false, and
+-- pcall still dumps ERROR spam to console.txt every sync.
 local function classField(obj, name)
-	if not obj or not getNumClassFields or not getClassField or not getClassFieldVal then
+	if not obj or not isDebugEnabled or not isDebugEnabled() then
+		return nil
+	end
+	if not getNumClassFields or not getClassField or not getClassFieldVal then
 		return nil
 	end
 	local ok, n = pcall(getNumClassFields, obj)

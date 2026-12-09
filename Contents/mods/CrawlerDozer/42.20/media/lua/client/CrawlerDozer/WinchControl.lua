@@ -3,6 +3,7 @@
 
 require "CrawlerDozer/CrawlerDozerConfig"
 require "CrawlerDozer/DozerImpulse"
+require "CrawlerDozer/ISWinchAction"
 require "Vehicles/ISUI/ISVehicleMenu"
 require "TimedActions/ISBaseTimedAction"
 
@@ -92,6 +93,10 @@ local function clearPullState(target)
 	pullingVid = nil
 end
 
+-- Shared timed action calls these from perform() on the client.
+CrawlerDozer.clearWinchPullState = clearPullState
+CrawlerDozer.invalidateWinchCarryCache = invalidateCarryCache
+
 -- Keep light tow brakes while the target is still rolling; restore park once settled.
 local function coastOrClearPull(target)
 	if not target or pullingVid ~= target:getId() then
@@ -106,241 +111,26 @@ local function coastOrClearPull(target)
 	clearPullState(target)
 end
 
--- --- Timed actions -----------------------------------------------------------------
-
-local ISWinchAction = ISBaseTimedAction:derive("ISWinchAction")
-
-function ISWinchAction:isValid()
-	if not self.character or not self.dozer then
-		return false
-	end
-	if self.kind == "grab" or self.kind == "stow" then
-		return CrawlerDozer.winchDistToPlayer(self.dozer, self.character) <= CrawlerDozer.WINCH_GRAB_DIST + 0.5
-	end
-	if self.kind == "hook" or self.kind == "unhookOutside" then
-		if not self.target then
-			return false
-		end
-		if self.kind == "unhookOutside" then
-			local w = CrawlerDozer.winchMod(self.dozer)
-			if not w or w.state ~= CrawlerDozer.WINCH_STATE_HOOKED or w.targetVehicleId ~= self.target:getId() then
-				return false
-			end
-		end
-		return CrawlerDozer.winchDistXY(self.character:getX(), self.character:getY(), self.target:getX(), self.target:getY())
-			<= CrawlerDozer.WINCH_HOOK_DIST + 1.0
-	end
-	if self.kind == "hookAnchor" then
-		local w = CrawlerDozer.winchMod(self.dozer)
-		if not w or w.state ~= CrawlerDozer.WINCH_STATE_CARRYING then
-			return false
-		end
-		if w.carrierId ~= CrawlerDozer.playerWinchId(self.character) then
-			return false
-		end
-		if not self.anchorX then
-			return false
-		end
-		local cell = getCell()
-		local sq = cell and cell:getGridSquare(self.anchorX, self.anchorY, self.anchorZ) or nil
-		local kind, obj = CrawlerDozer.winchAnchorOnSquare(sq, self.anchorNorth)
-		if not kind then
-			return false
-		end
-		local ok = CrawlerDozer.winchAnchorable(self.dozer, kind, obj)
-		if not ok then
-			return false
-		end
-		local hx, hy = self.anchorX + 0.5, self.anchorY + 0.5
-		if kind == "garage" then
-			local _, ax, ay = CrawlerDozer.winchGarageDoorCenter(obj)
-			if ax and ay then
-				hx, hy = ax, ay
-			end
-		end
-		return CrawlerDozer.winchDistXY(self.character:getX(), self.character:getY(), hx, hy)
-			<= CrawlerDozer.WINCH_HOOK_DIST
-	end
-	if self.kind == "smashScreenGlass" then
-		local w = CrawlerDozer.winchMod(self.dozer)
-		if not w or w.state ~= CrawlerDozer.WINCH_STATE_CARRYING then
-			return false
-		end
-		if w.carrierId ~= CrawlerDozer.playerWinchId(self.character) then
-			return false
-		end
-		if not self.anchorX then
-			return false
-		end
-		local cell = getCell()
-		local sq = cell and cell:getGridSquare(self.anchorX, self.anchorY, self.anchorZ) or nil
-		local screen = sq and CrawlerDozer.winchSecurityScreenOnSquare(sq) or nil
-		if not screen then
-			return false
-		end
-		if CrawlerDozer.winchScreenGlassSmashed(sq) then
-			return false
-		end
-		return CrawlerDozer.winchDistXY(self.character:getX(), self.character:getY(), self.anchorX + 0.5, self.anchorY + 0.5)
-			<= CrawlerDozer.WINCH_HOOK_DIST
-	end
-	if self.kind == "unhookAnchor" then
-		local w = CrawlerDozer.winchMod(self.dozer)
-		if not w or w.state ~= CrawlerDozer.WINCH_STATE_HOOKED or not w.targetAnchor then
-			return false
-		end
-		local a = w.targetAnchor
-		if a.z ~= self.anchorZ then
-			return false
-		end
-		if a.x ~= self.anchorX or a.y ~= self.anchorY then
-			-- Garage: allow Unhook from any tile of the hooked multi-tile door.
-			if a.north == nil then
-				return false
-			end
-			local cell = getCell()
-			local hookedSq = cell and cell:getGridSquare(a.x, a.y, a.z) or nil
-			local hookedDoor = hookedSq and CrawlerDozer.winchGarageDoorOnSquare(hookedSq, a.north) or nil
-			if not hookedDoor then
-				return false
-			end
-			local segs = CrawlerDozer.winchGarageDoorObjects(hookedDoor)
-			local onDoor = false
-			for i = 1, #segs do
-				local ssq = segs[i]:getSquare()
-				if ssq and ssq:getX() == self.anchorX and ssq:getY() == self.anchorY and ssq:getZ() == self.anchorZ then
-					onDoor = true
-					break
-				end
-			end
-			if not onDoor then
-				return false
-			end
-		end
-		local hx = a.ax or (a.x + 0.5)
-		local hy = a.ay or (a.y + 0.5)
-		return CrawlerDozer.winchDistXY(self.character:getX(), self.character:getY(), hx, hy)
-			<= CrawlerDozer.WINCH_HOOK_DIST
-	end
-	return true
-end
-
-function ISWinchAction:waitToStart()
-	if self.target then
-		self.character:faceThisObject(self.target)
-	elseif self.anchorX then
-		self.character:faceLocation(self.anchorX, self.anchorY)
-	elseif self.dozer then
-		self.character:faceThisObject(self.dozer)
-	end
-	return self.character:shouldBeTurning()
-end
-
-function ISWinchAction:update()
-	if self.target then
-		self.character:faceThisObject(self.target)
-	elseif self.anchorX then
-		self.character:faceLocation(self.anchorX, self.anchorY)
-	elseif self.dozer then
-		self.character:faceThisObject(self.dozer)
-	end
-end
-
-function ISWinchAction:start()
-	self:setActionAnim("Loot")
-	self.character:reportEvent("EventLootItem")
-	if self.kind == "grab" or self.kind == "hook" or self.kind == "hookAnchor" then
-		self.sound = self.character:playSound("AttachRopeAnimal")
-	elseif self.kind == "smashScreenGlass" then
-		self.sound = self.character:playSound("SmashWindow")
-	elseif self.kind == "stow" or self.kind == "unhookOutside" or self.kind == "unhookAnchor" then
-		self.sound = self.character:playSound("VehicleTowAttach")
-	end
-end
-
-function ISWinchAction:stop()
-	if self.sound then
-		self.character:stopOrTriggerSound(self.sound)
-	end
-	ISBaseTimedAction.stop(self)
-end
-
-function ISWinchAction:perform()
-	if self.sound then
-		self.character:stopOrTriggerSound(self.sound)
-	end
-	ISBaseTimedAction.perform(self)
-end
-
-function ISWinchAction:complete()
-	local vid = self.dozer:getId()
-	if self.kind == "grab" then
-		sendAuth("grabWinch", { vehicle = vid })
-		invalidateCarryCache()
-	elseif self.kind == "stow" then
-		sendAuth("dropWinch", { vehicle = vid })
-		invalidateCarryCache()
-		halo(self.character, "Winch line stowed")
-	elseif self.kind == "hook" then
-		sendAuth("hookWinch", { vehicle = vid, target = self.target:getId() })
-		invalidateCarryCache()
-		halo(self.character, "Winch hooked")
-	elseif self.kind == "hookAnchor" then
-		local args = {
-			vehicle = vid,
-			x = self.anchorX,
-			y = self.anchorY,
-			z = self.anchorZ,
-		}
-		if self.anchorNorth ~= nil then
-			args.north = self.anchorNorth
-		end
-		sendAuth("hookWinchAnchor", args)
-		invalidateCarryCache()
-		halo(self.character, "Winch hooked")
-	elseif self.kind == "smashScreenGlass" then
-		sendAuth("smashWinchScreenGlass", {
-			vehicle = vid,
-			x = self.anchorX,
-			y = self.anchorY,
-			z = self.anchorZ,
-		})
-		halo(self.character, "Window smashed")
-	elseif self.kind == "unhookOutside" or self.kind == "unhookAnchor" then
-		local w = CrawlerDozer.winchMod(self.dozer)
-		if w and w.targetVehicleId then
-			clearPullState(getVehicleById(w.targetVehicleId))
-		end
-		sendAuth("unhookWinch", { vehicle = vid })
-		halo(self.character, "Winch unhooked")
-	end
-	return true
-end
-
-function ISWinchAction:getDuration()
-	if self.character:isTimedActionInstant() then
-		return 1
-	end
-	return 40
-end
-
-function ISWinchAction:new(character, dozer, kind, target, anchorSq, anchorNorth)
-	local o = ISBaseTimedAction.new(self, character)
-	o.dozer = dozer
-	o.kind = kind
-	o.target = target
-	if anchorSq then
-		o.anchorX = anchorSq:getX()
-		o.anchorY = anchorSq:getY()
-		o.anchorZ = anchorSq:getZ()
-	end
-	o.anchorNorth = anchorNorth
-	o.maxTime = o:getDuration()
-	return o
-end
+-- --- Timed actions (shared ISWinchAction) ------------------------------------------
 
 local function queueWinchAction(player, dozer, kind, target, anchorSq, anchorNorth)
-	ISTimedActionQueue.add(ISWinchAction:new(player, dozer, kind, target, anchorSq, anchorNorth))
+	local dozerId = dozer and dozer:getId() or nil
+	if not dozerId then
+		return
+	end
+	-- targetId is only for vehicle hook/unhook. Anchor kinds pass IsoTree / boulder /
+	-- screen / garage objects that have no getId — calling it crashes Kahlua.
+	local targetId = nil
+	if (kind == "hook" or kind == "unhookOutside") and target and target.getId then
+		targetId = target:getId()
+	end
+	local ax, ay, az = nil, nil, nil
+	if anchorSq then
+		ax = anchorSq:getX()
+		ay = anchorSq:getY()
+		az = anchorSq:getZ()
+	end
+	ISTimedActionQueue.add(ISWinchAction:new(player, dozerId, kind, targetId, ax, ay, az, anchorNorth))
 end
 
 local function walkToScreenExterior(player, dozer, sq)

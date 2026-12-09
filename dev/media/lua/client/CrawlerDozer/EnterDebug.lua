@@ -690,6 +690,438 @@ local function runShowDriverSeat(_payload)
 	return { ok = true, script = scriptName, note = "MCP bridge pauses until you exit Vehicle Editor" }
 end
 
+-- Poster / screenshot outfit: jeans + lumberjack + high-vis + hard hat.
+local function runDressPosterDriver(_payload)
+	local player = getPlayer()
+	if not player then
+		return { ok = false, error = "no player" }
+	end
+	local inv = player:getInventory()
+	local worn = {}
+	local function wearType(fullType, textureChoice)
+		local it = inv:AddItem(fullType)
+		if not it then
+			return false
+		end
+		if textureChoice ~= nil and it.getVisual and it:getVisual() and it:getVisual().setTextureChoice then
+			it:getVisual():setTextureChoice(textureChoice)
+			if it.synchWithVisual then
+				it:synchWithVisual()
+			end
+		end
+		local loc = it:getBodyLocation()
+		player:setWornItem(loc, it)
+		worn[#worn + 1] = { item = fullType, loc = tostring(loc) }
+		return true
+	end
+	-- Clear t-shirt / shirt so lumberjack is the visible torso layer.
+	local wornItems = player:getWornItems()
+	if wornItems then
+		for i = wornItems:size() - 1, 0, -1 do
+			local entry = wornItems:get(i)
+			local it = entry and (entry.getItem and entry:getItem() or entry)
+			if it and it.getFullType then
+				local ft = it:getFullType() or ""
+				if ft:find("Tshirt", 1, true) or ft:find("Shirt_", 1, true) then
+					player:setWornItem(it:getBodyLocation(), nil)
+				end
+			end
+		end
+	end
+	wearType("Base.Trousers_Denim")
+	wearType("Base.Shirt_Lumberjack", 3) -- red plaid (IconsForTexture index)
+	wearType("Base.Vest_HighViz")
+	wearType("Base.Hat_HardHat", 0) -- yellow hard hat
+	if player.resetModelNextFrame then
+		player:resetModelNextFrame()
+	elseif player.resetModel then
+		player:resetModel()
+	end
+	return { ok = true, worn = worn }
+end
+
+-- Clear trees/bushes on a square so the corridor reads as a cut through woods.
+local function clearCorridorVegetation(sq)
+	if not sq then
+		return 0
+	end
+	local objs = sq:getObjects()
+	if not objs then
+		return 0
+	end
+	local remove = {}
+	for i = 0, objs:size() - 1 do
+		local obj = objs:get(i)
+		if obj then
+			if instanceof(obj, "IsoTree") then
+				remove[#remove + 1] = obj
+			elseif obj.isBush and obj:isBush() then
+				remove[#remove + 1] = obj
+			end
+		end
+	end
+	for i = 1, #remove do
+		sq:transmitRemoveItemFromSquare(remove[i])
+	end
+	return #remove
+end
+
+-- Remove IsoTree in a radius (kills proximity-cutaway ghosts over the dozer).
+-- payload: { x, y, z, radius, xlOnly, aheadOnly }
+-- xlOnly: sprite name contains "XL" (vehicle FOV cutaway).
+-- aheadOnly: only squares with x >= cx (east of center) — keep side forest.
+local function runPosterClearTrees(payload)
+	payload = payload or {}
+	local player = getPlayer()
+	if not player then
+		return { ok = false, error = "no player" }
+	end
+	local cell = getCell()
+	if not cell then
+		return { ok = false, error = "no cell" }
+	end
+	local z = tonumber(payload.z) or 0
+	local cx = math.floor(tonumber(payload.x) or player:getX())
+	local cy = math.floor(tonumber(payload.y) or player:getY())
+	local radius = math.floor(tonumber(payload.radius) or 2)
+	local xlOnly = payload.xlOnly == true
+	local aheadOnly = payload.aheadOnly == true
+	local cleared = 0
+	for x = cx - radius, cx + radius do
+		if not aheadOnly or x >= cx then
+			for y = cy - radius, cy + radius do
+				local sq = cell:getGridSquare(x, y, z)
+				if sq then
+					if xlOnly then
+						local objs = sq:getObjects()
+						if objs then
+							local remove = {}
+							for i = 0, objs:size() - 1 do
+								local obj = objs:get(i)
+								if obj and instanceof(obj, "IsoTree") then
+									local spr = obj:getSprite()
+									local name = spr and spr:getName() or nil
+									if name and string.find(name, "XL", 1, true) then
+										remove[#remove + 1] = obj
+									end
+								end
+							end
+							for i = 1, #remove do
+								sq:transmitRemoveItemFromSquare(remove[i])
+								cleared = cleared + 1
+							end
+						end
+					else
+						cleared = cleared + clearCorridorVegetation(sq)
+					end
+				end
+			end
+		end
+	end
+	return {
+		ok = true,
+		x = cx,
+		y = cy,
+		z = z,
+		radius = radius,
+		xlOnly = xlOnly,
+		aheadOnly = aheadOnly,
+		cleared = cleared,
+	}
+end
+
+-- Place a non-XL IsoTree for poster staging (trunk ahead of blade; canopy over dozer).
+-- payload: { x, y, z, sprite } — defaults to JUMBO holly (not XL — stays opaque in vehicle FOV).
+-- Omit x/y to place 1 tile ahead of the nearest dozer blade attachment.
+local function runPosterPlaceTree(payload)
+	payload = payload or {}
+	local player = getPlayer()
+	if not player then
+		return { ok = false, error = "no player" }
+	end
+	local cell = getCell()
+	if not cell then
+		return { ok = false, error = "no cell" }
+	end
+	local z = tonumber(payload.z) or 0
+	local x = payload.x ~= nil and math.floor(tonumber(payload.x)) or nil
+	local y = payload.y ~= nil and math.floor(tonumber(payload.y)) or nil
+	local bladeInfo = nil
+	if x == nil or y == nil then
+		local vehicle = player:getVehicle()
+		if not vehicle or not string.find(tostring(vehicle:getScriptName() or ""), "CrawlerDozer", 1, true) then
+			local best, bestD
+			local vehicles = getCell():getVehicles()
+			if vehicles then
+				for i = 0, vehicles:size() - 1 do
+					local v = vehicles:get(i)
+					if v and string.find(tostring(v:getScriptName() or ""), "CrawlerDozer", 1, true) then
+						local dx = v:getX() - player:getX()
+						local dy = v:getY() - player:getY()
+						local d = dx * dx + dy * dy
+						if not bestD or d < bestD then
+							best, bestD = v, d
+						end
+					end
+				end
+			end
+			vehicle = best
+		end
+		if not vehicle then
+			return { ok = false, error = "no dozer for blade place" }
+		end
+		local bladePos = vehicle:getAttachmentWorldPos("blade", Vector3f.new())
+		if not bladePos then
+			return { ok = false, error = "no blade attachment" }
+		end
+		local fx, fy = 1, 0
+		local forward = vehicle:getForwardVector(Vector3f.new())
+		if forward then
+			fx, fy = forward:x(), forward:z()
+			local len = math.sqrt(fx * fx + fy * fy)
+			if len > 0.001 then
+				fx, fy = fx / len, fy / len
+			end
+		end
+		-- Trunk just past blade tip so the JUMBO canopy hangs back over the hull.
+		x = math.floor(bladePos:x() + fx * 1.1)
+		y = math.floor(bladePos:y() + fy * 1.1)
+		bladeInfo = {
+			bx = bladePos:x(),
+			by = bladePos:y(),
+			fx = fx,
+			fy = fy,
+			vx = vehicle:getX(),
+			vy = vehicle:getY(),
+		}
+	end
+	local sprite = payload.sprite or "e_americanlindenJUMBO_1_0"
+	local spr = getSprite(sprite)
+	local sq = cell:getGridSquare(x, y, z)
+	if not sq then
+		return { ok = false, error = "no square", x = x, y = y, z = z }
+	end
+	-- Clear any existing tree on the square first.
+	clearCorridorVegetation(sq)
+	local tree = spr and IsoTree.new(sq, spr) or IsoTree.new(sq, sprite)
+	if not tree then
+		return { ok = false, error = "IsoTree.new failed", sprite = sprite }
+	end
+	sq:AddTileObject(tree)
+	-- NatureTrees / ErosionObj (deciduous): base is always *_0 (noSeasonBase), foliage is a
+	-- seasonal child sprite *_2..*_5 attached via IsoSprite:newInstance — NOT the cutaway
+	-- treetop *_6 (that sheet is looked up by IsoTreeJumbo when transparent).
+	local childName = payload.child
+	local attached = 0
+	local attachHow = nil
+	local base, idx = string.match(sprite, "^(.-_)(%d+)$")
+	local isJumboXl = string.find(sprite, "JUMBOXL", 1, true) or string.find(sprite, "JUMBOXXL", 1, true)
+	if not childName and base and idx == "0" and isJumboXl then
+		-- Match autumn-leaning display seasons used by nearby worldgen trees (child keys 3/4 → _4/_5).
+		childName = base .. "4"
+	end
+	if childName and childName ~= "" then
+		local childSpr = getSprite(childName)
+		if childSpr then
+			-- ErosionObj.setStageObject: attachedAnimSprite.clear() then add(sprite.newInstance()).
+			-- Prefer public addAttachedAnimSprite (wraps IsoSpriteInstance.get / newInstance).
+			local list = tree:getAttachedAnimSprite()
+			if list ~= nil then
+				list:clear()
+			end
+			tree:addAttachedAnimSprite(childSpr)
+			attachHow = "addAttachedAnimSprite"
+			attached = tree:getAttachedAnimSpriteCount()
+		end
+	end
+	-- Do not assign private Java fields (fadeAlpha/cutawayAlpha/renderFlag) — Lua tableSet throws.
+	return {
+		ok = true,
+		x = x,
+		y = y,
+		z = z,
+		sprite = sprite,
+		child = childName,
+		attached = attached,
+		attachHow = attachHow,
+		size = tree.getSize and tree:getSize() or nil,
+		blade = bladeInfo,
+		hasSprite = spr ~= nil,
+	}
+end
+
+-- Probe IsoTree on a square: sprite + attached child names (compare to worldgen trees).
+local function runPosterTreeProbe(payload)
+	payload = payload or {}
+	local cell = getCell()
+	local player = getPlayer()
+	if not cell or not player then
+		return { ok = false, error = "no cell/player" }
+	end
+	local x = math.floor(tonumber(payload.x) or player:getX())
+	local y = math.floor(tonumber(payload.y) or player:getY())
+	local z = math.floor(tonumber(payload.z) or 0)
+	local radius = math.floor(tonumber(payload.radius) or 0)
+	local trees = {}
+	for tx = x - radius, x + radius do
+		for ty = y - radius, y + radius do
+			local sq = cell:getGridSquare(tx, ty, z)
+			local objs = sq and sq:getObjects()
+			if objs then
+				for i = 0, objs:size() - 1 do
+					local obj = objs:get(i)
+					if obj and instanceof(obj, "IsoTree") then
+						local spr = obj:getSprite()
+						local attached = {}
+						local list = obj:getAttachedAnimSprite()
+						if list then
+							for j = 0, list:size() - 1 do
+								local inst = list:get(j)
+								local ps = inst and (inst.getParentSprite and inst:getParentSprite() or inst.parentSprite)
+								attached[#attached + 1] = ps and ps:getName() or tostring(inst)
+							end
+						end
+						trees[#trees + 1] = {
+							x = tx,
+							y = ty,
+							sprite = spr and spr:getName() or nil,
+							size = obj.getSize and obj:getSize() or nil,
+							attached = attached,
+							name = obj.getName and obj:getName() or nil,
+						}
+					end
+				end
+			end
+		end
+	end
+	return { ok = true, x = x, y = y, z = z, trees = trees }
+end
+
+-- Restore natural grass floor on squares (undo dirt past the blade).
+-- payload: { x, y, z, length, width, dx, dy, sprite }
+local function runPosterRestoreFloor(payload)
+	payload = payload or {}
+	local player = getPlayer()
+	if not player then
+		return { ok = false, error = "no player" }
+	end
+	local cell = getCell()
+	if not cell then
+		return { ok = false, error = "no cell" }
+	end
+	local z = tonumber(payload.z) or 0
+	local sx = tonumber(payload.x) or math.floor(player:getX())
+	local sy = tonumber(payload.y) or math.floor(player:getY())
+	local length = math.floor(tonumber(payload.length) or 1)
+	local width = math.floor(tonumber(payload.width) or 3)
+	local dx = tonumber(payload.dx) or 1
+	local dy = tonumber(payload.dy) or 0
+	if dx ~= 0 then
+		dx = dx > 0 and 1 or -1
+	end
+	if dy ~= 0 then
+		dy = dy > 0 and 1 or -1
+	end
+	local spriteName = payload.sprite or "blends_natural_01_21"
+	local spr = getSprite(spriteName)
+	if not spr then
+		return { ok = false, error = "no sprite", sprite = spriteName }
+	end
+	local halfLo = -math.floor((width - 1) / 2)
+	local halfHi = math.ceil((width - 1) / 2)
+	local restored = 0
+	for i = 0, length - 1 do
+		local cx = sx + i * dx
+		local cy = sy + i * dy
+		for w = halfLo, halfHi do
+			local ox = cx + w * (-dy)
+			local oy = cy + w * dx
+			local sq = cell:getGridSquare(ox, oy, z)
+			local floor = sq and sq:getFloor()
+			if floor then
+				floor:setSprite(spr)
+				local md = floor:getModData()
+				if md then
+					md.pouredFloor = nil
+				end
+				sq:RecalcProperties()
+				sq:DirtySlice()
+				restored = restored + 1
+			end
+		end
+	end
+	return {
+		ok = true,
+		start = { x = sx, y = sy, z = z },
+		length = length,
+		width = width,
+		sprite = spriteName,
+		restored = restored,
+	}
+end
+
+-- Poster staging: scrape a diagonal dirt corridor through woods (clears trees on-path).
+-- payload: { x, y, z, length, width, dx, dy } — start at player if x/y omitted.
+local function runPosterScrape(payload)
+	payload = payload or {}
+	local player = getPlayer()
+	if not player then
+		return { ok = false, error = "no player" }
+	end
+	if not CrawlerDozer.Server or not CrawlerDozer.Server.scrapeSquare then
+		return { ok = false, error = "scrapeSquare unavailable" }
+	end
+	local cell = getCell()
+	if not cell then
+		return { ok = false, error = "no cell" }
+	end
+	local z = tonumber(payload.z) or 0
+	local sx = tonumber(payload.x) or math.floor(player:getX())
+	local sy = tonumber(payload.y) or math.floor(player:getY())
+	local length = math.floor(tonumber(payload.length) or 28)
+	local width = math.floor(tonumber(payload.width) or 3)
+	local dx = tonumber(payload.dx) or 1
+	local dy = tonumber(payload.dy) or 1
+	if dx ~= 0 then
+		dx = dx > 0 and 1 or -1
+	end
+	if dy ~= 0 then
+		dy = dy > 0 and 1 or -1
+	end
+	local scraped = 0
+	local cleared = 0
+	local keepTrees = payload.keepTrees == true
+	-- Exact tile count: width=2 → 2 tiles (not floor(w/2) which made 3).
+	local halfLo = -math.floor((width - 1) / 2)
+	local halfHi = math.ceil((width - 1) / 2)
+	for i = 0, length - 1 do
+		local cx = sx + i * dx
+		local cy = sy + i * dy
+		for w = halfLo, halfHi do
+			-- Perpendicular offset for corridor width.
+			local ox = cx + w * (-dy)
+			local oy = cy + w * dx
+			local sq = cell:getGridSquare(ox, oy, z)
+			if sq then
+				if not keepTrees then
+					cleared = cleared + clearCorridorVegetation(sq)
+				end
+				CrawlerDozer.Server.scrapeSquare(sq)
+				scraped = scraped + 1
+			end
+		end
+	end
+	return {
+		ok = true,
+		start = { x = sx, y = sy, z = z },
+		finish = { x = sx + (length - 1) * dx, y = sy + (length - 1) * dy, z = z },
+		length = length,
+		width = width,
+		scraped = scraped,
+		cleared = cleared,
+	}
+end
+
 local function registerHooks()
 	if PzDevMcpHooks and PzDevMcpHooks.register then
 		PzDevMcpHooks.register("CrawlerDozer.enter_debug", runDebug)
@@ -698,6 +1130,46 @@ local function registerHooks()
 		PzDevMcpHooks.register("CrawlerDozer.purge", runPurge)
 		PzDevMcpHooks.register("CrawlerDozer.dump_errors", runDumpErrors)
 		PzDevMcpHooks.register("CrawlerDozer.toggle_blade", runToggleBlade)
+		PzDevMcpHooks.register("CrawlerDozer.dress_poster_driver", runDressPosterDriver)
+		PzDevMcpHooks.register("CrawlerDozer.poster_scrape", runPosterScrape)
+		PzDevMcpHooks.register("CrawlerDozer.poster_clear_trees", runPosterClearTrees)
+		PzDevMcpHooks.register("CrawlerDozer.poster_place_tree", runPosterPlaceTree)
+		PzDevMcpHooks.register("CrawlerDozer.poster_tree_probe", runPosterTreeProbe)
+		PzDevMcpHooks.register("CrawlerDozer.poster_restore_floor", runPosterRestoreFloor)
+		PzDevMcpHooks.register("CrawlerDozer.poster_tree_opaque", function(payload)
+			payload = payload or {}
+			local on = payload.on ~= false
+			local dbg = DebugOptions and DebugOptions.instance
+			if not dbg then
+				return { ok = false, error = "DebugOptions.instance missing" }
+			end
+			local results = {}
+			-- ForceFullAlpha keeps fadeAlpha from dropping; Cutaway off kills stencil ghosts.
+			local names = {
+				"Terrain.RenderTiles.ForceFullAlpha",
+				"Terrain.RenderTiles.Cutaway",
+			}
+			for _, name in ipairs(names) do
+				local value = on
+				if name:find("Cutaway", 1, true) then
+					value = not on -- opaque mode → cutaway false
+				end
+				local opt = dbg.getOptionByName and dbg:getOptionByName(name)
+				if opt and opt.setValue then
+					opt:setValue(value)
+					results[name] = opt:getValue()
+				elseif dbg.setBoolean then
+					dbg:setBoolean(name, value)
+					results[name] = dbg.getBoolean and dbg:getBoolean(name)
+				else
+					results[name] = "unavailable"
+				end
+			end
+			-- Only DebugOptions here. Do not poke private IsoTree fields from Lua
+			-- (fadeAlpha/cutawayAlpha/renderFlag tableSet throws "attempted index of non-table").
+			results.radius = math.floor(tonumber(payload.radius) or 0)
+			return { ok = true, options = results }
+		end)
 		PzDevMcpHooks.register("CrawlerDozer.drag_probe", function(_payload)
 			local player = getPlayer()
 			local vehicle = player and player:getVehicle() or nil
