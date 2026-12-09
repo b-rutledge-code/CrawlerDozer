@@ -4,6 +4,7 @@
 require "CrawlerDozer/CrawlerDozerConfig"
 require "CrawlerDozer/DozerImpulse"
 require "CrawlerDozer/ISWinchAction"
+require "CrawlerDozer/VehicleRadial"
 require "Vehicles/ISUI/ISVehicleMenu"
 require "TimedActions/ISBaseTimedAction"
 
@@ -419,35 +420,17 @@ local function addWinchInsideSlices(menu, player, vehicle)
 	end
 end
 
--- Inject winch slices after the prior radial builder. Persist the base across reloads
--- so hot-reload does not stack wrappers (duplicate Grab/Reel slices).
-local function winchShowRadialMenu(playerObj)
-	local base = CrawlerDozer._winchRadialBase
-	if base then
-		base(playerObj)
-	end
-	local menu = getPlayerRadialMenu(playerObj:getPlayerNum())
-	if not menu then
-		return
-	end
-	local vehicle = playerObj:getVehicle()
-	if vehicle then
-		addWinchInsideSlices(menu, playerObj, vehicle)
-		return
-	end
-	local outside = ISVehicleMenu.getVehicleToInteractWith(playerObj)
-	if outside then
-		addWinchOutsideSlices(menu, playerObj, outside)
-	end
-end
+CrawlerDozer.registerRadialMenu("winch", {
+	inside = addWinchInsideSlices,
+	outside = addWinchOutsideSlices,
+})
 
-if not CrawlerDozer._winchRadialBase then
-	CrawlerDozer._winchRadialBase = ISVehicleMenu.showRadialMenu
+-- Drop prior direct showRadialMenu wrap / foot-V hijack from older builds.
+if CrawlerDozer._winchShowRadialMenu and ISVehicleMenu.showRadialMenu == CrawlerDozer._winchShowRadialMenu then
+	ISVehicleMenu.showRadialMenu = CrawlerDozer._crawlerShowRadialMenu or CrawlerDozer._radialBase or ISVehicleMenu.showRadialMenu
 end
-ISVehicleMenu.showRadialMenu = winchShowRadialMenu
-CrawlerDozer._winchShowRadialMenu = winchShowRadialMenu
-
--- Drop foot-V key hijack from older builds (hot-reload / prior session).
+CrawlerDozer._winchShowRadialMenu = nil
+CrawlerDozer._winchRadialBase = nil
 if CrawlerDozer._winchOnKeyStartPressed then
 	Events.OnKeyStartPressed.Remove(CrawlerDozer._winchOnKeyStartPressed)
 	CrawlerDozer._winchOnKeyStartPressed = nil

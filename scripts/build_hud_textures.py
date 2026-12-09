@@ -15,6 +15,9 @@ Writes PNGs into Contents/mods/CrawlerDozer/42.20/media/ui/crawlerdozer/:
   cd_winch_hook_off.png      64x64    V-menu toggle: muted steel hook + cable (stow/unhook)
   cd_winch_reel_on.png       64x64    V-menu toggle: winch drum + green wind-in arrow
   cd_winch_reel_off.png      64x64    V-menu toggle: muted winch drum, no arrow (stop)
+  cd_blade_up.png            64x64    V-menu toggle: raised moldboard + up cue
+  cd_blade_ground.png        64x64    V-menu toggle: level moldboard at grade
+  cd_blade_dig.png           64x64    V-menu toggle: tipped moldboard + dig cue
 """
 from __future__ import annotations
 
@@ -855,6 +858,156 @@ def build_winch_radial_icons():
     build_winch_reel_radial(False)
 
 
+def build_blade_radial(kind: str):
+    """64x64 V-menu toggle: CAT-yellow side-profile moldboard matching HUD blade art."""
+    W, H = 64 * SS, 64 * SS
+    art = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(art)
+
+    ink = (20, 20, 22, 255)
+    body_main = (232, 178, 28, 255)
+    body_hi = (254, 222, 102, 255)
+    body_sh = (150, 104, 14, 255)
+    steel = (196, 202, 210, 255)
+    steel_sh = (96, 100, 108, 255)
+    grade = (168, 172, 178, 255)
+    cue = (68, 220, 88, 255)
+    cue_hi = (165, 252, 175, 255)
+
+    # Match HUD blade_tile pose offsets, scaled into a centered 64px frame.
+    if kind == "up":
+        dy = -10.0 * SS
+        pitch = -0.12
+    elif kind == "ground":
+        dy = 0.0
+        pitch = 0.0
+    else:  # dig
+        dy = 5.0 * SS
+        pitch = 0.22
+
+    gy = 38 * SS
+    # Grade line (dig cuts a shallow notch under the cutting edge)
+    if kind == "dig":
+        d.line(
+            [
+                (6 * SS, gy),
+                (16 * SS, gy),
+                (20 * SS, gy + 5 * SS),
+                (30 * SS, gy + 5 * SS),
+                (34 * SS, gy),
+                (58 * SS, gy),
+            ],
+            fill=ink,
+            width=int(2.6 * SS),
+        )
+        d.line(
+            [
+                (6 * SS, gy),
+                (16 * SS, gy),
+                (20 * SS, gy + 5 * SS),
+                (30 * SS, gy + 5 * SS),
+                (34 * SS, gy),
+                (58 * SS, gy),
+            ],
+            fill=grade,
+            width=int(1.5 * SS),
+        )
+    else:
+        d.line([(6 * SS, gy), (58 * SS, gy)], fill=ink, width=int(2.6 * SS))
+        d.line([(6 * SS, gy), (58 * SS, gy)], fill=grade, width=int(1.5 * SS))
+
+    ox, oy = 22 * SS, gy + dy
+
+    def rot(px, py):
+        c, s = math.cos(pitch), math.sin(pitch)
+        return (ox + px * c - py * s, oy + px * s + py * c)
+
+    # Moldboard centerline: concave C facing left (same as HUD blade_tile).
+    blade_spine = _cubic_bezier_samples(
+        rot(-6 * SS, -18 * SS),
+        rot(-1 * SS, -15 * SS),
+        rot(2 * SS, -7 * SS),
+        rot(-4 * SS, 1 * SS),
+        steps=48,
+    )
+
+    def blade_radius(t):
+        # Slightly thicker mid-face, taper at tip and cutting edge.
+        return (3.6 + 1.1 * math.sin(t * math.pi)) * SS
+
+    _draw_var_stroke(d, blade_spine, lambda t: blade_radius(t) + 1.7 * SS, ink)
+    _draw_var_stroke(d, blade_spine, blade_radius, body_sh)
+    hi_pts = [(x - nx * 0.7 * SS, y - ny * 0.7 * SS, nx, ny, t) for (x, y, nx, ny, t) in blade_spine]
+    _draw_var_stroke(d, hi_pts, lambda t: blade_radius(t) * 0.72, body_main)
+    spec_pts = [(x - nx * 1.2 * SS, y - ny * 1.2 * SS, nx, ny, t) for (x, y, nx, ny, t) in blade_spine]
+    _draw_var_stroke(d, spec_pts, lambda t: blade_radius(t) * 0.28, body_hi)
+
+    # Push beam + lift strut + rear C-frame pin (HUD silhouette).
+    beam_back = rot(26 * SS, -5 * SS)
+    beam_low = rot(1 * SS, -3 * SS)
+    beam_hi = rot(1 * SS, -13 * SS)
+    strut_top = rot(20 * SS, -15 * SS)
+
+    def draw_arm(a, b, ink_w, steel_w):
+        d.line([a, b], fill=ink, width=int(ink_w))
+        d.line([a, b], fill=steel_sh, width=int(steel_w + 0.8 * SS))
+        d.line([a, b], fill=steel, width=int(steel_w))
+
+    draw_arm(beam_low, beam_back, 4.4 * SS, 2.4 * SS)
+    draw_arm(beam_hi, strut_top, 3.4 * SS, 1.7 * SS)
+    draw_arm(strut_top, beam_back, 3.0 * SS, 1.4 * SS)
+
+    tr = 3.4 * SS
+    d.ellipse(
+        [beam_back[0] - tr - 1.4 * SS, beam_back[1] - tr - 1.4 * SS,
+         beam_back[0] + tr + 1.4 * SS, beam_back[1] + tr + 1.4 * SS],
+        fill=ink,
+    )
+    d.ellipse(
+        [beam_back[0] - tr, beam_back[1] - tr, beam_back[0] + tr, beam_back[1] + tr],
+        fill=steel,
+    )
+    d.ellipse(
+        [beam_back[0] - tr * 0.4, beam_back[1] - tr * 0.4,
+         beam_back[0] + tr * 0.4, beam_back[1] + tr * 0.4],
+        fill=ink,
+    )
+
+    # Compact green chevron cue clear of the moldboard (up / dig only).
+    if kind == "up":
+        ax, ay = 46 * SS, 14 * SS
+        tip = (ax, ay - 7 * SS)
+        left = (ax - 6.5 * SS, ay + 1 * SS)
+        right = (ax + 6.5 * SS, ay + 1 * SS)
+        d.polygon([tip, left, right], fill=ink)
+        d.polygon(
+            [(ax, ay - 5.2 * SS), (ax - 4.6 * SS, ay), (ax + 4.6 * SS, ay)],
+            fill=cue,
+        )
+        d.line([(ax - 2.4 * SS, ay - 1.2 * SS), (ax + 2.4 * SS, ay - 1.2 * SS)], fill=cue_hi, width=int(1.0 * SS))
+    elif kind == "dig":
+        ax, ay = 46 * SS, 52 * SS
+        tip = (ax, ay + 7 * SS)
+        left = (ax - 6.5 * SS, ay - 1 * SS)
+        right = (ax + 6.5 * SS, ay - 1 * SS)
+        d.polygon([tip, left, right], fill=ink)
+        d.polygon(
+            [(ax, ay + 5.2 * SS), (ax - 4.6 * SS, ay), (ax + 4.6 * SS, ay)],
+            fill=cue,
+        )
+        d.line([(ax - 2.4 * SS, ay + 1.2 * SS), (ax + 2.4 * SS, ay + 1.2 * SS)], fill=cue_hi, width=int(1.0 * SS))
+
+    out_hi = _apply_pz_sticker_outline(art, outline_px=2.2)
+    out = downsample(out_hi, 64, 64)
+    out.save(os.path.join(OUT, f"cd_blade_{kind}.png"))
+
+
+def build_blade_radial_icons():
+    build_blade_radial("up")
+    build_blade_radial("ground")
+    build_blade_radial("dig")
+
+
 def build_preview():
     """Write a full composite preview on a grassy background for quick review."""
     bg = Image.new("RGBA", (640, 210), (54, 62, 34, 255))
@@ -934,7 +1087,19 @@ def build_preview():
         rx += 74
     radial_path = os.path.join(MOD, ".tmp_winch_radial_preview.png")
     rstrip.resize((rstrip.width * 2, rstrip.height * 2), Image.Resampling.NEAREST).save(radial_path)
-    return prev_path, strip_path, radial_path
+
+    # Radial V-menu blade icons preview
+    bstrip = Image.new("RGBA", (248, 96), (36, 40, 44, 255))
+    bd = ImageDraw.Draw(bstrip)
+    bx = 16
+    for fn in ("cd_blade_up.png", "cd_blade_ground.png", "cd_blade_dig.png"):
+        bd.ellipse([bx - 4, 12, bx + 68, 84], fill=(18, 20, 22, 230), outline=(72, 76, 82, 255), width=1)
+        im = Image.open(os.path.join(OUT, fn))
+        bstrip.paste(im, (bx, 16), im)
+        bx += 74
+    blade_radial_path = os.path.join(MOD, ".tmp_blade_radial_preview.png")
+    bstrip.resize((bstrip.width * 2, bstrip.height * 2), Image.Resampling.NEAREST).save(blade_radial_path)
+    return prev_path, strip_path, radial_path, blade_radial_path
 
 
 def cleanup_obsolete():
@@ -961,11 +1126,13 @@ def main():
     build_blades()
     build_winch()
     build_winch_radial_icons()
-    prev, states, radial = build_preview()
+    build_blade_radial_icons()
+    prev, states, radial, blade_radial = build_preview()
     print(f"Wrote HUD textures to {OUT}")
     print(f"Preview: {prev}")
     print(f"States:  {states}")
     print(f"Radial:  {radial}")
+    print(f"Blade:   {blade_radial}")
 
 
 if __name__ == "__main__":
