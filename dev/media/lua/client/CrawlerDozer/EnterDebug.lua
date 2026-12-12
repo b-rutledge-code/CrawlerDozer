@@ -950,6 +950,64 @@ local function runPosterPlaceTree(payload)
 	}
 end
 
+-- Spawn IsoDeadBody corpses on / just ahead of the blade strip for corpse-plow GIFs.
+-- Uses vanilla createRandomDeadBody (Kill leaves dead IsoZombies, not IsoDeadBody).
+local function runPosterSpawnCorpses(payload)
+	payload = payload or {}
+	local player = getPlayer()
+	local cell = getCell()
+	if not player or not cell then
+		return { ok = false, error = "no player/cell" }
+	end
+	local vehicle = player:getVehicle()
+	if not vehicle or not string.find(tostring(vehicle:getScriptName() or ""), "CrawlerDozer", 1, true) then
+		return { ok = false, error = "not in dozer" }
+	end
+	local bladePos = vehicle:getAttachmentWorldPos("blade", Vector3f.new())
+	if not bladePos then
+		return { ok = false, error = "no blade attachment" }
+	end
+	local fx, fy = 1, 0
+	local forward = vehicle:getForwardVector(Vector3f.new())
+	if forward then
+		fx, fy = forward:x(), forward:z()
+		local len = math.sqrt(fx * fx + fy * fy)
+		if len > 0.001 then
+			fx, fy = fx / len, fy / len
+		end
+	end
+	local lx, ly = -fy, fx
+	local count = math.max(1, math.min(20, math.floor(tonumber(payload.count) or 8)))
+	local blood = math.max(0, math.min(20, math.floor(tonumber(payload.blood) or 8)))
+	local z = math.floor(tonumber(payload.z) or 0)
+	local ahead0 = tonumber(payload.ahead) or 2.8
+	local placed = {}
+	for i = 1, count do
+		-- Spread a strip ahead of the blade (default ~2.8–4.0 so the dozer can get rolling first).
+		local ahead = ahead0 + ((i - 1) % 4) * 0.4
+		local side = (((i - 1) % 5) - 2) * 0.45
+		local wx = bladePos:x() + fx * ahead + lx * side
+		local wy = bladePos:y() + fy * ahead + ly * side
+		local sq = cell:getGridSquare(math.floor(wx), math.floor(wy), z)
+		if sq and createRandomDeadBody then
+			local body = createRandomDeadBody(sq, blood)
+			if body then
+				if body.setX and body.setY then
+					body:setX(wx)
+					body:setY(wy)
+				end
+				placed[#placed + 1] = { x = wx, y = wy }
+			end
+		end
+	end
+	return {
+		ok = true,
+		count = #placed,
+		blade = { x = bladePos:x(), y = bladePos:y(), fx = fx, fy = fy },
+		bodies = placed,
+	}
+end
+
 -- Probe IsoTree on a square: sprite + attached child names (compare to worldgen trees).
 local function runPosterTreeProbe(payload)
 	payload = payload or {}
@@ -1122,6 +1180,349 @@ local function runPosterScrape(payload)
 	}
 end
 
+-- Road Builder lineup staging: gravel road -> loaded dump truck -> worker ->
+-- scraped dirt -> dozer. Vehicles are spawned first through PzDevMcp so they
+-- receive fresh keys and full fuel tanks.
+local function runLineupStage(payload)
+	payload = payload or {}
+	local player = getPlayer()
+	local cell = getCell()
+	if not player or not cell then
+		return { ok = false, error = "no player/cell" }
+	end
+	if not CrawlerDozer.Server or not CrawlerDozer.Server.scrapeSquare then
+		return { ok = false, error = "scrapeSquare unavailable" }
+	end
+
+	local cx = math.floor(tonumber(payload.cx or payload.x) or player:getX())
+	local cy = math.floor(tonumber(payload.cy or payload.y) or player:getY())
+	local z = math.floor(tonumber(payload.z) or player:getZ())
+	local DumpTruck = require("DumpTruck/DumpTruckGravel")
+	local DumpTruckOverlays = require("DumpTruck/DumpTruckOverlays")
+	local gravel = {
+		bag = "Base.Gravelbag",
+		sprite = "blends_street_01_55",
+		floorType = "gravel",
+	}
+
+	local dumpTruck, dozer
+	local vehicles = cell:getVehicles()
+	if vehicles then
+		local function consider(vehicle)
+			local script = vehicle and vehicle:getScript() or nil
+			local scriptName = script and tostring(script:getName() or "") or ""
+			if scriptName == "DumpTruck" then
+				dumpTruck = vehicle
+			elseif scriptName == "CrawlerDozer" then
+				dozer = vehicle
+			end
+		end
+		if vehicles.iterator then
+			local it = vehicles:iterator()
+			while it:hasNext() do
+				consider(it:next())
+			end
+		elseif vehicles.size and vehicles.get then
+			for i = 0, vehicles:size() - 1 do
+				consider(vehicles:get(i))
+			end
+		end
+	end
+
+	-- Clear only the road and sightline; preserve the woods framing both sides.
+	local cleared = 0
+	for x = cx - 16, cx + 7 do
+		for y = cy - 1, cy + 1 do
+			local sq = cell:getGridSquare(x, y, z)
+			if sq then
+				cleared = cleared + clearCorridorVegetation(sq)
+			end
+		end
+	end
+	for x = cx - 16, cx + 12 do
+		for y = cy - 2, cy + 8 do
+			local sq = cell:getGridSquare(x, y, z)
+			if sq then
+				cleared = cleared + clearCorridorVegetation(sq)
+			end
+		end
+	end
+	if payload.prepareOnly == true then
+		return {
+			ok = true,
+			action = "lineup_prepare",
+			center = { x = cx, y = cy, z = z },
+			cleared = cleared,
+		}
+	end
+	if not dumpTruck or not dozer then
+		return {
+			ok = false,
+			error = "spawn Base.DumpTruck and Base.CrawlerDozer before lineup_stage",
+			hasDumpTruck = dumpTruck ~= nil,
+			hasDozer = dozer ~= nil,
+			cleared = cleared,
+		}
+	end
+
+	-- Match the preset-site drive prep: remove natural floor/grass objects and
+	-- removable/cuttable attached sprites before gravel replaces the ground.
+	local function spriteHasMowFlag(sprite)
+		if not sprite then
+			return false
+		end
+		local props = sprite:getProperties()
+		return props and (props:has(IsoFlagType.canBeRemoved) or props:has(IsoFlagType.canBeCut)) or false
+	end
+	local function isMowClutter(name)
+		return name and (
+			string.sub(name, 1, 16) == "blends_natural_"
+			or string.sub(name, 1, 14) == "d_floorleaves_"
+			or string.sub(name, 1, 9) == "d_plants_"
+			or string.sub(name, 1, 11) == "e_newgrass_"
+			or string.sub(name, 1, 19) == "vegetation_foliage_"
+		)
+	end
+	local function mowSquare(sq)
+		local removed = 0
+		local objs = sq and sq:getObjects() or nil
+		if not objs then
+			return removed
+		end
+		for i = objs:size() - 1, 0, -1 do
+			local obj = objs:get(i)
+			local attached = obj:getAttachedAnimSprite()
+			if attached then
+				for a = attached:size() - 1, 0, -1 do
+					local parent = attached:get(a):getParentSprite()
+					local name = parent and parent:getName() or nil
+					if spriteHasMowFlag(parent) or isMowClutter(name) then
+						obj:RemoveAttachedAnim(a)
+						removed = removed + 1
+					end
+				end
+			end
+			local sprite = obj:getSprite()
+			local name = sprite and sprite:getName() or nil
+			if spriteHasMowFlag(sprite) or isMowClutter(name) then
+				if sq.transmitRemoveItemFromSquare then
+					sq:transmitRemoveItemFromSquare(obj)
+				else
+					sq:RemoveTileObject(obj)
+				end
+				removed = removed + 1
+			end
+		end
+		return removed
+	end
+	local function restoreNatural(sq)
+		local floor = sq and sq:getFloor() or nil
+		local sprite = getSprite("blends_natural_01_21")
+		if not floor or not sprite then
+			return false
+		end
+		floor:RemoveAttachedAnims()
+		floor:setSprite(sprite)
+		local md = floor:getModData()
+		if md then
+			md.pouredFloor = nil
+			md.shovelled = nil
+		end
+		sq:RecalcProperties()
+		sq:DirtySlice()
+		return true
+	end
+
+	-- Keep untouched ground beyond the dozer blade. The former gravel section
+	-- under/forward of the dump truck is scraped to dirt below.
+	local restored = 0
+	for y = cy - 1, cy + 1 do
+		if restoreNatural(cell:getGridSquare(cx + 7, y, z)) then
+			restored = restored + 1
+		end
+	end
+
+	local gravelTiles = 0
+	local mowed = 0
+	local columns = {}
+	local bandSet = {}
+	for x = cx - 16, cx - 7 do
+		local column = {}
+		for y = cy - 1, cy + 1 do
+			local sq = cell:getGridSquare(x, y, z)
+			if sq then
+				mowed = mowed + mowSquare(sq)
+				DumpTruck.placeRoadFloorOnSquare(gravel, sq)
+				gravelTiles = gravelTiles + 1
+				column[#column + 1] = sq
+				bandSet[x .. "," .. y .. "," .. z] = true
+			end
+		end
+		columns[#columns + 1] = column
+	end
+	for i = 1, #columns do
+		if #columns[i] >= 2 then
+			DumpTruckOverlays.smoothRoad(columns[i], bandSet)
+		end
+	end
+
+	local dirtTiles = 0
+	local dirtColumns = {}
+	local dirtBandSet = {}
+	for x = cx - 6, cx + 6 do
+		local column = {}
+		for y = cy - 1, cy + 1 do
+			local sq = cell:getGridSquare(x, y, z)
+			if sq then
+				CrawlerDozer.Server.scrapeSquare(sq)
+				dirtTiles = dirtTiles + 1
+				column[#column + 1] = sq
+				dirtBandSet[x .. "," .. y .. "," .. z] = true
+			end
+		end
+		dirtColumns[#dirtColumns + 1] = column
+	end
+	for i = 1, #dirtColumns do
+		if #dirtColumns[i] >= 2 then
+			DumpTruckOverlays.smoothRoad(dirtColumns[i], dirtBandSet)
+		end
+	end
+
+	local bedPart = dumpTruck:getPartById("TruckBed")
+	local bed = bedPart and bedPart:getItemContainer() or nil
+	local gravelBags = 0
+	if bed then
+		bed:removeAllItems()
+		local maxBags = math.floor((tonumber(bed:getCapacity()) or 0) / 2.0)
+		for _ = 1, maxBags do
+			if bed:AddItem("Base.Gravelbag") then
+				gravelBags = gravelBags + 1
+			end
+		end
+		if DumpTruck_part and DumpTruck_part.SetBedRaised then
+			DumpTruck_part.SetBedRaised(dumpTruck, false, true)
+		end
+		if DumpTruck_part and DumpTruck_part.Update and DumpTruck_part.Update.TruckBedDumpTruck then
+			DumpTruck_part.Update.TruckBedDumpTruck(dumpTruck, bedPart)
+		end
+	end
+
+	CrawlerDozer.setBladeHeight(dozer, CrawlerDozer.BLADE_HEIGHT_GROUND)
+	if CrawlerDozer.BladeAnim and CrawlerDozer.BladeAnim.setTarget then
+		CrawlerDozer.BladeAnim.setTarget(dozer, CrawlerDozer.BLADE_HEIGHT_GROUND, true)
+	end
+
+	local dressed = runDressPosterDriver({})
+	local inv = player:getInventory()
+	local boots = inv:AddItem("Base.Shoes_WorkBoots")
+	if boots then
+		player:setWornItem(boots:getBodyLocation(), boots)
+	end
+	local shovel = inv:AddItem("Base.Shovel")
+	if shovel then
+		player:setPrimaryHandItem(shovel)
+		player:setSecondaryHandItem(nil)
+	end
+	player:setX(cx)
+	player:setY(cy + 0.6)
+	player:setZ(z)
+	player:setDir(IsoDirections.SE)
+	if player.resetModelNextFrame then
+		player:resetModelNextFrame()
+	end
+
+	return {
+		ok = true,
+		center = { x = cx, y = cy, z = z },
+		cleared = cleared,
+		restored = restored,
+		mowed = mowed,
+		gravelTiles = gravelTiles,
+		smoothedColumns = #columns,
+		dirtTiles = dirtTiles,
+		smoothedDirtColumns = #dirtColumns,
+		gravelBags = gravelBags,
+		dumpTruck = dumpTruck:getId(),
+		dozer = dozer:getId(),
+		bladeHeight = CrawlerDozer.bladeHeight(dozer),
+		dressed = dressed and dressed.ok == true,
+		boots = boots ~= nil,
+		shovel = shovel ~= nil,
+	}
+end
+
+-- Standalone (own local scope) — winch_anchor_test is near Kahlua's 200-local limit.
+local function runRestoreScreens(payload)
+	local cell = getCell()
+	if not cell then
+		return { ok = false, error = "no cell" }
+	end
+	payload = payload or {}
+	local x1 = math.floor(tonumber(payload.x1) or 13586)
+	local y1 = math.floor(tonumber(payload.y1) or 1531)
+	local x2 = math.floor(tonumber(payload.x2) or 13598)
+	local y2 = math.floor(tonumber(payload.y2) or 1531)
+	local z = math.floor(tonumber(payload.z) or 0)
+	local spriteName = payload.sprite or "location_shop_mall_01_19"
+	local placed, skipped = {}, {}
+	local xmin, xmax = math.min(x1, x2), math.max(x1, x2)
+	local ymin, ymax = math.min(y1, y2), math.max(y1, y2)
+	for x = xmin, xmax do
+		for y = ymin, ymax do
+			local sq = cell:getGridSquare(x, y, z)
+			if sq then
+				local hasWindow = false
+				local hasScreen = CrawlerDozer.winchSecurityScreenOnSquare
+					and CrawlerDozer.winchSecurityScreenOnSquare(sq) ~= nil
+				local objs = sq:getObjects()
+				if objs then
+					for i = 0, objs:size() - 1 do
+						local o = objs:get(i)
+						if instanceof(o, "IsoWindow") then
+							hasWindow = true
+							if o.isSmashed and o:isSmashed() and o.setSmashed then
+								o:setSmashed(false)
+							end
+						end
+					end
+				end
+				if hasScreen then
+					skipped[#skipped + 1] = { x = x, y = y, z = z, reason = "has_screen" }
+				elseif not hasWindow then
+					skipped[#skipped + 1] = { x = x, y = y, z = z, reason = "no_window" }
+				else
+					local obj = IsoObject.getNew(sq, spriteName, nil, false)
+					if not obj then
+						skipped[#skipped + 1] = { x = x, y = y, z = z, reason = "getNew_failed" }
+					else
+						sq:AddTileObject(obj)
+						if sq.transmitAddObjectToSquare then
+							sq:transmitAddObjectToSquare(obj, -1)
+						end
+						local okScreen = CrawlerDozer.winchIsSecurityScreen
+							and CrawlerDozer.winchIsSecurityScreen(obj)
+						placed[#placed + 1] = {
+							x = x,
+							y = y,
+							z = z,
+							sprite = spriteName,
+							isScreen = okScreen == true,
+						}
+					end
+				end
+			end
+		end
+	end
+	return {
+		ok = true,
+		action = "restore_screens",
+		sprite = spriteName,
+		placed = placed,
+		skipped = skipped,
+		count = #placed,
+	}
+end
+
 local function registerHooks()
 	if PzDevMcpHooks and PzDevMcpHooks.register then
 		PzDevMcpHooks.register("CrawlerDozer.enter_debug", runDebug)
@@ -1131,9 +1532,11 @@ local function registerHooks()
 		PzDevMcpHooks.register("CrawlerDozer.dump_errors", runDumpErrors)
 		PzDevMcpHooks.register("CrawlerDozer.toggle_blade", runToggleBlade)
 		PzDevMcpHooks.register("CrawlerDozer.dress_poster_driver", runDressPosterDriver)
+		PzDevMcpHooks.register("CrawlerDozer.lineup_stage", runLineupStage)
 		PzDevMcpHooks.register("CrawlerDozer.poster_scrape", runPosterScrape)
 		PzDevMcpHooks.register("CrawlerDozer.poster_clear_trees", runPosterClearTrees)
 		PzDevMcpHooks.register("CrawlerDozer.poster_place_tree", runPosterPlaceTree)
+		PzDevMcpHooks.register("CrawlerDozer.poster_spawn_corpses", runPosterSpawnCorpses)
 		PzDevMcpHooks.register("CrawlerDozer.poster_tree_probe", runPosterTreeProbe)
 		PzDevMcpHooks.register("CrawlerDozer.poster_restore_floor", runPosterRestoreFloor)
 		PzDevMcpHooks.register("CrawlerDozer.poster_tree_opaque", function(payload)
@@ -1241,19 +1644,49 @@ local function registerHooks()
 				},
 			}
 		end)
-		PzDevMcpHooks.register("CrawlerDozer.fx_test", function(_payload)
+		PzDevMcpHooks.register("CrawlerDozer.fx_test", function(payload)
 			local player = getPlayer()
 			if not player then
 				return { ok = false, error = "no player" }
 			end
+			payload = payload or {}
+			local x = math.floor(tonumber(payload.x) or player:getX())
+			local y = math.floor(tonumber(payload.y) or player:getY())
+			local z = math.floor(tonumber(payload.z) or player:getZ())
+			if payload.screen == true then
+				if not CrawlerDozer.Fx or not CrawlerDozer.Fx.startScreenRip then
+					return { ok = false, error = "startScreenRip missing" }
+				end
+				local sprite = payload.sprite or "location_shop_mall_01_19"
+				local toX = math.floor(tonumber(payload.toX) or (x))
+				local toY = math.floor(tonumber(payload.toY) or (y - 1))
+				local toZ = math.floor(tonumber(payload.toZ) or z)
+				local spr = getSprite(sprite)
+				local tex = spr and spr:getTextureForCurrentFrame(IsoDirections.N) or nil
+				local meta = {
+					hasSprite = spr ~= nil,
+					hasTex = tex ~= nil,
+					w = tex and tex:getWidth() or nil,
+					h = tex and tex:getHeight() or nil,
+					ox = tex and tex:getOffsetX() or nil,
+					oy = tex and tex:getOffsetY() or nil,
+					flyMs = CrawlerDozer.WINCH_SCREEN_FLY_MS,
+				}
+				CrawlerDozer.Fx.startScreenRip(sprite, x, y, z, toX, toY, toZ)
+				return {
+					ok = true,
+					kind = "screen",
+					sprite = sprite,
+					from = { x = x, y = y, z = z },
+					to = { x = toX, y = toY, z = toZ },
+					meta = meta,
+				}
+			end
 			if not CrawlerDozer.Fx or not CrawlerDozer.Fx.start then
 				return { ok = false, error = "fx missing" }
 			end
-			local x = math.floor(player:getX())
-			local y = math.floor(player:getY())
-			local z = math.floor(player:getZ())
 			CrawlerDozer.Fx.start("e_americanlindenJUMBO_1_0", x, y, z, 1, 0)
-			return { ok = true, x = x, y = y, z = z }
+			return { ok = true, kind = "tree", x = x, y = y, z = z }
 		end)
 		-- Push-shudder calibration. {kick=, count=, ticks=} fires `count` alternating
 		-- corner kicks on the nearest dozer and records peak hull deflection;
@@ -1443,8 +1876,9 @@ local function registerHooks()
 			if payload and payload.ungod == true and player.setGodMod then
 				player:setGodMod(false)
 			end
-			if payload and payload.spikePanic == true and CrawlerDozer.debugSpikeBreachPanic then
-				CrawlerDozer.debugSpikeBreachPanic()
+			if payload and payload.spikePanic == true then
+				player:getBodyDamage():IncreasePanic(CrawlerDozer.DWELL_BREACH_PANIC)
+				player:setHeartDelay(0)
 			end
 			local panicBefore = player:getStats():get(CharacterStat.PANIC)
 			local panicAfterClear = nil
@@ -1453,7 +1887,6 @@ local function registerHooks()
 				player:getStats():set(CharacterStat.PANIC, 0)
 				panicAfterClear = player:getStats():get(CharacterStat.PANIC)
 			end
-			local dwell = CrawlerDozer.getDwellDebug and CrawlerDozer.getDwellDebug() or nil
 			return {
 				ok = true,
 				speed = v:getCurrentSpeedKmHour(),
@@ -1479,7 +1912,6 @@ local function registerHooks()
 				uprightInCab = uprightIn,
 				attackingAdjacent = attackingAdj,
 				attackingInCab = attackingIn,
-				dwell = dwell,
 				samples = samples,
 			}
 		end)
@@ -1719,10 +2151,12 @@ local function registerHooks()
 				}
 			end
 			if action == "unhook" then
-				if CrawlerDozer.Server and CrawlerDozer.Server.unhookWinch then
-					CrawlerDozer.Server.unhookWinch(player, { vehicle = dozer:getId() })
+				-- Debug: Server.unhookWinch refuses while seated; clear locally for poster takes.
+				CrawlerDozer.clearWinchState(dozer)
+				if dozer.transmitModData then
+					dozer:transmitModData()
 				end
-				return { ok = true, unhooked = true }
+				return { ok = true, unhooked = true, state = CrawlerDozer.winchState(dozer) }
 			end
 			if action == "reel" then
 				if w.state ~= CrawlerDozer.WINCH_STATE_HOOKED then
@@ -1782,6 +2216,7 @@ local function registerHooks()
 			}
 		end)
 		-- World-anchor self-recovery verify: hook nearest size-4+ tree or ore boulder while carrying.
+		PzDevMcpHooks.register("CrawlerDozer.restore_screens", runRestoreScreens)
 		PzDevMcpHooks.register("CrawlerDozer.winch_anchor_test", function(payload)
 			local player = getPlayer()
 			if not player then
@@ -1863,12 +2298,24 @@ local function registerHooks()
 				end
 				return { ok = true, state = CrawlerDozer.winchState(dozer) }
 			end
+			if action == "restore_screens" then
+				return runRestoreScreens(payload)
+			end
 			if action == "screen_probe" or action == "smash_screen" or action == "hook_screen" or action == "rip_screen" then
 				local screen, glassSmashed = nil, nil
-				if CrawlerDozer.findNearestWinchScreen then
-					screen, glassSmashed = CrawlerDozer.findNearestWinchScreen(dozer, player)
+				local sq = nil
+				-- Prefer the already-hooked screen so rip_screen does not retarget.
+				if action == "rip_screen" and w.targetAnchor and w.state == CrawlerDozer.WINCH_STATE_HOOKED then
+					local cell = getCell()
+					local a = w.targetAnchor
+					sq = cell and cell:getGridSquare(a.x, a.y, a.z) or nil
+					screen = sq and CrawlerDozer.winchSecurityScreenOnSquare and CrawlerDozer.winchSecurityScreenOnSquare(sq) or nil
+					glassSmashed = sq and CrawlerDozer.winchScreenGlassSmashed and CrawlerDozer.winchScreenGlassSmashed(sq) or nil
 				end
-				local sq = screen and screen.getSquare and screen:getSquare() or nil
+				if not screen and CrawlerDozer.findNearestWinchScreen then
+					screen, glassSmashed = CrawlerDozer.findNearestWinchScreen(dozer, player)
+					sq = screen and screen.getSquare and screen:getSquare() or nil
+				end
 				local window = sq and CrawlerDozer.winchScreenWindow and CrawlerDozer.winchScreenWindow(sq) or nil
 				local probe = {
 					ok = true,
@@ -1894,6 +2341,80 @@ local function registerHooks()
 					probe.error = "no screen"
 					return probe
 				end
+				local ax, ay, az = sq:getX(), sq:getY(), sq:getZ()
+				if action == "rip_screen" then
+					if w.state ~= CrawlerDozer.WINCH_STATE_HOOKED or not w.targetAnchor then
+						if w.state == CrawlerDozer.WINCH_STATE_STOWED then
+							w.state = CrawlerDozer.WINCH_STATE_CARRYING
+							w.carrierId = CrawlerDozer.playerWinchId(player)
+							w.targetVehicleId = nil
+							w.targetAttachment = nil
+							w.targetAnchor = nil
+							w.reeling = false
+						end
+						if not player:getVehicle() then
+							player:setX(ax + 0.5)
+							player:setY(ay + 0.5)
+							player:setZ(az)
+							w.state = CrawlerDozer.WINCH_STATE_CARRYING
+							w.carrierId = CrawlerDozer.playerWinchId(player)
+							if CrawlerDozer.Server and CrawlerDozer.Server.hookWinchAnchor then
+								CrawlerDozer.Server.hookWinchAnchor(player, {
+									vehicle = dozer:getId(),
+									x = ax,
+									y = ay,
+									z = az,
+								})
+							end
+						end
+						w = CrawlerDozer.winchMod(dozer)
+					end
+					if w.state ~= CrawlerDozer.WINCH_STATE_HOOKED then
+						probe.ok = false
+						probe.error = "not hooked"
+						probe.state = w.state
+						return probe
+					end
+					local a = w.targetAnchor
+					ax, ay, az = a.x, a.y, a.z
+					sq = getCell():getGridSquare(ax, ay, az) or sq
+					if player:getVehicle() ~= dozer then
+						if ISVehicleMenu and ISVehicleMenu.onEnterAux then
+							ISVehicleMenu.onEnterAux(player, dozer, 0)
+						end
+					end
+					if player:getVehicle() ~= dozer and payload and payload.force == true then
+						-- MCP force: seat the driver without the enter TimedAction.
+						if dozer.enter and player.setVehicle then
+							dozer:enter(player, 0)
+						end
+					end
+					local ripped = false
+					if player:getVehicle() == dozer and CrawlerDozer.Server and CrawlerDozer.Server.ripWinchScreen then
+						CrawlerDozer.Server.ripWinchScreen(player, {
+							vehicle = dozer:getId(),
+							x = ax,
+							y = ay,
+							z = az,
+						})
+						ripped = true
+						probe.forcedRip = payload and payload.force == true
+					end
+					if not ripped then
+						probe.ok = false
+						probe.error = "board dozer first"
+						probe.state = w.state
+						probe.targetAnchor = w.targetAnchor
+						return probe
+					end
+					local still = CrawlerDozer.winchSecurityScreenOnSquare(sq)
+					probe.screenGone = still == nil
+					probe.state = CrawlerDozer.winchState(dozer)
+					probe.ok = still == nil
+					probe.driving = player:getVehicle() == dozer
+					probe.hasFx = CrawlerDozer.Fx ~= nil and CrawlerDozer.Fx.startScreenRip ~= nil
+					return probe
+				end
 				if w.state == CrawlerDozer.WINCH_STATE_STOWED then
 					w.state = CrawlerDozer.WINCH_STATE_CARRYING
 					w.carrierId = CrawlerDozer.playerWinchId(player)
@@ -1903,13 +2424,12 @@ local function registerHooks()
 					w.reeling = false
 				end
 				if not player:getVehicle() then
-					player:setX(sq:getX() + 0.5)
-					player:setY(sq:getY() + 0.5)
-					player:setZ(sq:getZ())
+					player:setX(ax + 0.5)
+					player:setY(ay + 0.5)
+					player:setZ(az)
 				end
 				w.state = CrawlerDozer.WINCH_STATE_CARRYING
 				w.carrierId = CrawlerDozer.playerWinchId(player)
-				local ax, ay, az = sq:getX(), sq:getY(), sq:getZ()
 				if action == "smash_screen" then
 					if CrawlerDozer.Server and CrawlerDozer.Server.smashWinchScreenGlass then
 						CrawlerDozer.Server.smashWinchScreenGlass(player, {
@@ -1937,65 +2457,6 @@ local function registerHooks()
 					probe.targetAnchor = w.targetAnchor
 					probe.ok = w.state == CrawlerDozer.WINCH_STATE_HOOKED and w.targetAnchor ~= nil
 					probe.glassGate = CrawlerDozer.winchScreenGlassSmashed(sq)
-					return probe
-				end
-				if action == "rip_screen" then
-					if w.state ~= CrawlerDozer.WINCH_STATE_HOOKED or not w.targetAnchor then
-						if CrawlerDozer.Server and CrawlerDozer.Server.hookWinchAnchor then
-							CrawlerDozer.Server.hookWinchAnchor(player, {
-								vehicle = dozer:getId(),
-								x = ax,
-								y = ay,
-								z = az,
-							})
-						end
-						w = CrawlerDozer.winchMod(dozer)
-					end
-					if w.state ~= CrawlerDozer.WINCH_STATE_HOOKED then
-						probe.ok = false
-						probe.error = "not hooked"
-						probe.state = w.state
-						return probe
-					end
-					local ripped = false
-					if payload and payload.force == true then
-						-- Dev force: same authority body as ripWinchScreen (boarding is flaky in MCP).
-						local screenObj = CrawlerDozer.winchSecurityScreenOnSquare(sq)
-						if screenObj and sq.transmitRemoveItemFromSquare then
-							if CrawlerDozer.dropMetalBarsScrap then
-								CrawlerDozer.dropMetalBarsScrap(sq, player)
-							end
-							sq:transmitRemoveItemFromSquare(screenObj)
-							CrawlerDozer.clearWinchState(dozer)
-							ripped = true
-							probe.forcedRip = true
-						end
-					else
-						if player:getVehicle() ~= dozer and ISVehicleMenu and ISVehicleMenu.onEnterAux then
-							ISVehicleMenu.onEnterAux(player, dozer, 0)
-						end
-						if player:getVehicle() == dozer and CrawlerDozer.Server and CrawlerDozer.Server.ripWinchScreen then
-							CrawlerDozer.Server.ripWinchScreen(player, {
-								vehicle = dozer:getId(),
-								x = ax,
-								y = ay,
-								z = az,
-							})
-							ripped = true
-						end
-					end
-					if not ripped then
-						probe.ok = false
-						probe.error = "board dozer first"
-						probe.state = w.state
-						probe.targetAnchor = w.targetAnchor
-						return probe
-					end
-					local still = CrawlerDozer.winchSecurityScreenOnSquare(sq)
-					probe.screenGone = still == nil
-					probe.state = CrawlerDozer.winchState(dozer)
-					probe.ok = still == nil
-					probe.driving = player:getVehicle() == dozer
 					return probe
 				end
 			end
@@ -2727,6 +3188,50 @@ local function registerHooks()
 end
 
 CrawlerDozer = CrawlerDozer or {}
+CrawlerDozer._forceTrackBandById = CrawlerDozer._forceTrackBandById or {}
+
+local function wrapTrackBands()
+	local current = CrawlerDozer.trackBands
+	if not current or current == CrawlerDozer._trackBandsWrapped then
+		return
+	end
+	local natural = current
+	local function wrapped(vehicle)
+		local id = CrawlerDozer.vehicleId(vehicle)
+		local forced = CrawlerDozer._forceTrackBandById[id]
+		if forced then
+			return forced, forced
+		end
+		return natural(vehicle)
+	end
+	CrawlerDozer._trackBandsWrapped = wrapped
+	CrawlerDozer.trackBands = wrapped
+end
+
+local function onTrackBandTick()
+	wrapTrackBands()
+	local player = getSpecificPlayer(0)
+	local cell = player and player:getCell() or nil
+	if not cell or not CrawlerDozer.getCellDozers then
+		return
+	end
+	local seen = {}
+	local dozers = CrawlerDozer.getCellDozers(cell)
+	for i = 1, #dozers do
+		seen[CrawlerDozer.vehicleId(dozers[i])] = true
+	end
+	for id, _ in pairs(CrawlerDozer._forceTrackBandById) do
+		if not seen[id] then
+			CrawlerDozer._forceTrackBandById[id] = nil
+		end
+	end
+end
+
+Events.OnTick.Remove(CrawlerDozer._trackBandWrapTick)
+CrawlerDozer._trackBandWrapTick = onTrackBandTick
+Events.OnTick.Add(CrawlerDozer._trackBandWrapTick)
+wrapTrackBands()
+
 if not CrawlerDozer._enterDebugOnGameStart then
 	CrawlerDozer._enterDebugOnGameStart = true
 	Events.OnGameStart.Add(registerHooks)

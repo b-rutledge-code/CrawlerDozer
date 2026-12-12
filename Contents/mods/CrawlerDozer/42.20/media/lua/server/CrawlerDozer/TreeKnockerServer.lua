@@ -210,6 +210,8 @@ local function isSmallStone(obj)
 	return SMALL_STONE_NAMES[props:get("CustomName")] == true
 end
 
+-- Vanilla shovelGround vegetation clear, plus dig extras shovel never removes
+-- (stumps, hand-pickup / small pickaxe stones, grassLike sheets without flags).
 local function isScrapableClutter(obj, floor)
 	if not obj or obj == floor then
 		return false
@@ -224,14 +226,25 @@ local function isScrapableClutter(obj, floor)
 	if obj.isOres and obj:isOres() then
 		return false
 	end
-	if obj.isBush and obj:isBush() then
+	if obj.isStump and obj:isStump() then
 		return true
 	end
 	if obj.isGrassLike and obj:isGrassLike() then
 		return true
 	end
 	local sprite = obj:getSprite()
-	if sprite and sprite:getProperties() and sprite:getProperties():has(IsoFlagType.canBeRemoved) then
+	if not sprite then
+		return false
+	end
+	local props = sprite:getProperties()
+	if props and props:has(IsoFlagType.canBeRemoved) then
+		return true
+	end
+	if props and props:has(IsoFlagType.vegitation) and obj:getType() ~= IsoObjectType.tree then
+		return true
+	end
+	local name = sprite:getName()
+	if name and luautils.stringStarts(name, "blends_grassoverlays") then
 		return true
 	end
 	return false
@@ -686,7 +699,6 @@ local function dropDueLoot()
 				local sq = cell:getGridSquare(job.x, job.y, job.z)
 				if sq then
 					CrawlerDozer.Loot.dropWood(sq, job.sprite, job.yield)
-					CrawlerDozer.Loot.spawnStump(sq, job.sprite)
 				end
 			end
 		end

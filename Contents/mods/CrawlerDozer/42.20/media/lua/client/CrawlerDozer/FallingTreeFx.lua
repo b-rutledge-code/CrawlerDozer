@@ -1,6 +1,5 @@
--- Driver-only tip-over on the knocked trunk tile. Rotates the tree texture
--- (trunk plus seasonal canopy layer) around the stump via
--- ISUIElement.drawTextureAllPoint (screen-space corners).
+-- Driver-only overlay FX: tree tip-over and security-screen winch bust-out.
+-- Draws via ISUIElement.drawTextureAllPoint (screen-space corners).
 
 require "ISUI/ISUIElement"
 require "CrawlerDozer/CrawlerDozerConfig"
@@ -23,6 +22,10 @@ end
 
 local function easeInQuad(t)
 	return t * t
+end
+
+local function easeOutQuad(t)
+	return 1 - (1 - t) * (1 - t)
 end
 
 local function rotXY(lx, ly, cosA, sinA)
@@ -100,6 +103,87 @@ function FallOverlay:prerender()
 	end
 end
 
+local function renderTree(ui, fall, pn, zoom, now)
+	local fallMs = fall.fallMs or CrawlerDozer.FALL_MS_REF
+	local raw = (now - fall.startMs) / fallMs
+	if raw >= 1 then
+		return false
+	end
+	local t = easeInQuad(raw)
+	local angleRad = fall.tipSign * (PI * 0.5) * t
+	local alpha = 1
+	if raw > 0.7 then
+		alpha = 1 - (raw - 0.7) / 0.3
+	end
+
+	local pivotX = isoToScreenX(pn, fall.x + 0.5, fall.y + 0.5, fall.z)
+	local pivotY = isoToScreenY(pn, fall.x + 0.5, fall.y + 0.5, fall.z)
+	local cosA = math.cos(angleRad)
+	local sinA = math.sin(angleRad)
+	-- Stump on pivot (y=0), canopy at -h. Only the tipped quad — no upright twin.
+	drawLayer(ui, fall.tex, -fall.w * 0.5, -fall.h, fall.w, fall.h,
+		zoom, pivotX, pivotY, cosA, sinA, alpha)
+	if fall.foliage then
+		drawLayer(ui, fall.foliage, fall.foliageLeft, fall.foliageTop, fall.foliageW, fall.foliageH,
+			zoom, pivotX, pivotY, cosA, sinA, alpha)
+	end
+	return true
+end
+
+local function renderScreenRip(ui, fall, pn, zoom, now)
+	local flyMs = fall.fallMs or CrawlerDozer.WINCH_SCREEN_FLY_MS or 700
+	local raw = (now - fall.startMs) / flyMs
+	if raw >= 1 then
+		return false
+	end
+
+	local landFrac = fall.landFrac or CrawlerDozer.WINCH_SCREEN_LAND_FRAC or 0.55
+	local fadeFrac = fall.fadeFrac or CrawlerDozer.WINCH_SCREEN_FADE_FRAC or 0.75
+	if landFrac < 0.05 then
+		landFrac = 0.05
+	elseif landFrac > 0.95 then
+		landFrac = 0.95
+	end
+	if fadeFrac <= landFrac then
+		fadeFrac = math.min(0.99, landFrac + 0.15)
+	end
+
+	local wx, wy, wz
+	local angleRad
+	if raw < landFrac then
+		local u = easeOutQuad(raw / landFrac)
+		wx = fall.fromX + (fall.toX - fall.fromX) * u
+		wy = fall.fromY + (fall.toY - fall.fromY) * u
+		-- Peak mid-flight; back to ground at land.
+		wz = fall.fromZ + 0.35 * 4 * u * (1 - u)
+		angleRad = fall.tipSign * (PI * 70 / 180) * u
+	else
+		wx = fall.toX
+		wy = fall.toY
+		local after = (raw - landFrac) / math.max(0.001, 1 - landFrac)
+		-- Short bounce damp on the scrap square.
+		wz = fall.toZ + 0.08 * math.exp(-6 * after) * math.abs(math.sin(after * PI * 3))
+		angleRad = fall.tipSign * (PI * 70 / 180)
+	end
+
+	local alpha = 1
+	if raw >= fadeFrac then
+		alpha = 1 - (raw - fadeFrac) / math.max(0.001, 1 - fadeFrac)
+		if alpha < 0 then
+			alpha = 0
+		end
+	end
+
+	local pivotX = isoToScreenX(pn, wx, wy, wz)
+	local pivotY = isoToScreenY(pn, wx, wy, wz)
+	local cosA = math.cos(angleRad)
+	local sinA = math.sin(angleRad)
+	-- Center on the pivot so wall texture offsets do not swing the mesh indoors.
+	drawLayer(ui, fall.tex, -fall.w * 0.5, -fall.h * 0.5, fall.w, fall.h,
+		zoom, pivotX, pivotY, cosA, sinA, alpha)
+	return true
+end
+
 function FallOverlay:render()
 	local sw = getCore():getScreenWidth()
 	local sh = getCore():getScreenHeight()
@@ -127,30 +211,16 @@ function FallOverlay:render()
 	local i = 1
 	while i <= #active do
 		local fall = active[i]
-		local fallMs = fall.fallMs or CrawlerDozer.FALL_MS_REF
-		local raw = (now - fall.startMs) / fallMs
-		if raw >= 1 then
-			table.remove(active, i)
+		local alive
+		if fall.kind == "screen" then
+			alive = renderScreenRip(self, fall, pn, zoom, now)
 		else
-			local t = easeInQuad(raw)
-			local angleRad = fall.tipSign * (PI * 0.5) * t
-			local alpha = 1
-			if raw > 0.7 then
-				alpha = 1 - (raw - 0.7) / 0.3
-			end
-
-			local pivotX = isoToScreenX(pn, fall.x + 0.5, fall.y + 0.5, fall.z)
-			local pivotY = isoToScreenY(pn, fall.x + 0.5, fall.y + 0.5, fall.z)
-			local cosA = math.cos(angleRad)
-			local sinA = math.sin(angleRad)
-			-- Stump on pivot (y=0), canopy at -h. Only the tipped quad — no upright twin.
-			drawLayer(self, fall.tex, -fall.w * 0.5, -fall.h, fall.w, fall.h,
-				zoom, pivotX, pivotY, cosA, sinA, alpha)
-			if fall.foliage then
-				drawLayer(self, fall.foliage, fall.foliageLeft, fall.foliageTop, fall.foliageW, fall.foliageH,
-					zoom, pivotX, pivotY, cosA, sinA, alpha)
-			end
+			alive = renderTree(self, fall, pn, zoom, now)
+		end
+		if alive then
 			i = i + 1
+		else
+			table.remove(active, i)
 		end
 	end
 end
@@ -207,6 +277,7 @@ function CrawlerDozer.Fx.start(spriteName, x, y, z, dirX, dirY, foliageName, fal
 	ensureOverlay()
 
 	local fall = {
+		kind = "tree",
 		tex = tex,
 		x = x,
 		y = y,
@@ -227,4 +298,47 @@ function CrawlerDozer.Fx.start(spriteName, x, y, z, dirX, dirY, foliageName, fal
 		fall.foliageH = foliage:getHeight()
 	end
 	table.insert(active, fall)
+end
+
+-- Security-screen grate flies from the window square to the scrap square, lands, fades.
+function CrawlerDozer.Fx.startScreenRip(spriteName, fromX, fromY, fromZ, toX, toY, toZ)
+	local tex = spriteTexture(spriteName)
+	if not tex then
+		return
+	end
+
+	local fx = (tonumber(fromX) or 0) + 0.5
+	local fy = (tonumber(fromY) or 0) + 0.5
+	local fz = tonumber(fromZ) or 0
+	local tx = (tonumber(toX) or fromX or 0) + 0.5
+	local ty = (tonumber(toY) or fromY or 0) + 0.5
+	local tz = tonumber(toZ) or fz
+
+	local sx = screenDelta(fx, fy, fz, tx - fx, ty - fy)
+	local tipSign = (sx >= 0) and 1 or -1
+
+	ensureOverlay()
+
+	local duration = tonumber(CrawlerDozer.WINCH_SCREEN_FLY_MS) or 700
+	if duration < 1 then
+		duration = 700
+	end
+
+	table.insert(active, {
+		kind = "screen",
+		tex = tex,
+		fromX = fx,
+		fromY = fy,
+		fromZ = fz,
+		toX = tx,
+		toY = ty,
+		toZ = tz,
+		w = tex:getWidth(),
+		h = tex:getHeight(),
+		tipSign = tipSign,
+		fallMs = duration,
+		landFrac = tonumber(CrawlerDozer.WINCH_SCREEN_LAND_FRAC) or 0.55,
+		fadeFrac = tonumber(CrawlerDozer.WINCH_SCREEN_FADE_FRAC) or 0.75,
+		startMs = getTimestampMs(),
+	})
 end

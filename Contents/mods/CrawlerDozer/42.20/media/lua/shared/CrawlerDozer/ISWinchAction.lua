@@ -35,15 +35,6 @@ local function sendWinchAuth(player, command, args)
 	end
 end
 
-local function halo(player, text)
-	if not isClient() then
-		return
-	end
-	if player and HaloTextHelper and HaloTextHelper.addGoodText then
-		HaloTextHelper.addGoodText(player, text)
-	end
-end
-
 function ISWinchAction:isValid()
 	if not self.character or not self.dozerId then
 		return false
@@ -222,15 +213,6 @@ function ISWinchAction:perform()
 		end
 		if CrawlerDozer.invalidateWinchCarryCache then
 			CrawlerDozer.invalidateWinchCarryCache()
-		end
-		if self.kind == "stow" then
-			halo(self.character, "Winch line stowed")
-		elseif self.kind == "hook" or self.kind == "hookAnchor" then
-			halo(self.character, "Winch hooked")
-		elseif self.kind == "smashScreenGlass" then
-			halo(self.character, "Window smashed")
-		elseif self.kind == "unhookOutside" or self.kind == "unhookAnchor" then
-			halo(self.character, "Winch unhooked")
 		end
 	end
 	ISBaseTimedAction.perform(self)

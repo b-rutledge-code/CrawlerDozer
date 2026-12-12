@@ -5,6 +5,7 @@ require "CrawlerDozer/CrawlerDozerConfig"
 require "CrawlerDozer/DozerImpulse"
 require "CrawlerDozer/ISWinchAction"
 require "CrawlerDozer/VehicleRadial"
+require "CrawlerDozer/FallingTreeFx"
 require "Vehicles/ISUI/ISVehicleMenu"
 require "TimedActions/ISBaseTimedAction"
 
@@ -19,7 +20,6 @@ local relPos = Vector3f.new()
 local velScratch = Vector3f.new()
 local forwardScratch = Vector3f.new()
 local lastReelSyncMs = 0
-local lastLenNotify = false
 -- Saved parking-brake values while light tow brakes are applied. Keyed by vehicle id.
 local savedBrakes = {}
 -- Last hull-wrap side (1 = left, -1 = right) per dozer id for front-centerline hysteresis.
@@ -41,12 +41,6 @@ end
 
 local function sendAuth(command, args)
 	CrawlerDozer.sendClientAuth(command, args)
-end
-
-local function halo(player, text)
-	if player and HaloTextHelper and HaloTextHelper.addGoodText then
-		HaloTextHelper.addGoodText(player, text)
-	end
 end
 
 local function restoreBrakes(target)
@@ -371,13 +365,10 @@ function CrawlerDozer.startWinchReel(player, vehicle)
 		return false
 	end
 	if not vehicle:isEngineRunning() then
-		halo(player, "Start the engine to reel")
 		return false
 	end
 	w.reeling = true
 	sendAuth("setWinchReel", { vehicle = vehicle:getId(), reeling = true })
-	lastLenNotify = false
-	halo(player, "Winch reeling in")
 	return true
 end
 
@@ -719,13 +710,12 @@ local function cachedCarryingDozer(player)
 	return dozer
 end
 
-local function dropCarried(player, dozer, reason)
+local function dropCarried(dozer)
 	if not dozer then
 		return
 	end
 	sendAuth("dropWinch", { vehicle = dozer:getId() })
 	invalidateCarryCache()
-	halo(player, reason or "Dropped winch line")
 end
 
 local function onPlayerUpdate(player)
@@ -737,15 +727,15 @@ local function onPlayerUpdate(player)
 		return
 	end
 	if player:getVehicle() then
-		dropCarried(player, dozer, "Dropped winch line")
+		dropCarried(dozer)
 		return
 	end
 	if player:isRunning() or player:isSprinting() then
-		dropCarried(player, dozer, "Dropped winch line")
+		dropCarried(dozer)
 		return
 	end
 	if player:isDead() then
-		dropCarried(player, dozer, "Dropped winch line")
+		dropCarried(dozer)
 		return
 	end
 	local fair = CrawlerDozer.winchFairleadWorld(dozer, fairPos)
@@ -880,11 +870,16 @@ local function clipAxisU(p0, v, lo, hi, uMin, uMax)
 end
 
 -- Exact sub-interval [uMin, uMax] of segment P0 + u*V whose orthographic camera ray (+D, t >= 0.02)
--- intersects local AABB `box`. Returns nil if the box does not occlude any part of the segment.
-local function occludeInterval(p0x, p0y, p0z, vx, vy, vz, dx, dy, dz, box)
+-- intersects local AABB `box`. Optional tMax caps how far along the view ray an occluder may sit
+-- (world walls need this so a facade does not hide the whole parking lot). Returns nil if no hit.
+local function occludeInterval(p0x, p0y, p0z, vx, vy, vz, dx, dy, dz, box, tMax)
 	local uMin, uMax = 0.0, 1.0
 	local nL, nU = 1, 0
 	occLa[1], occLb[1] = 0.02, 0.0
+	if tMax then
+		nU = 1
+		occUa[1], occUb[1] = tMax, 0.0
+	end
 
 	if math.abs(dx) < 1e-6 then
 		uMin, uMax = clipAxisU(p0x, vx, box[1], box[4], uMin, uMax)
@@ -972,6 +967,23 @@ local PHYSICS_FLOOR_M = 2.44949
 local VEHICLE_ORIGIN_Y_BIAS = -0.02
 local VEHICLE_BOX_INSET = 0.03
 local VEHICLE_OCCLUDE_MARGIN = 16.0
+local WORLD_OCCLUDE_MARGIN = 1.0
+-- Solid walls/garage: face volume through the tile.
+local WORLD_OCCLUDE_EXTERIOR = 0.15
+local WORLD_OCCLUDE_DEPTH = 1.0
+-- Slight run-pad so adjacent wall tiles merge into one face volume.
+local WORLD_OCCLUDE_FACE_PAD = 0.75
+local WORLD_OCCLUDE_T_MAX = 0.32
+-- Security screens: sample MetalBars TileDepthTexture (bar vs gap). keepPixels+reload
+-- so getPixel works after GPU upload (engine clears CPU pixels otherwise).
+local SCREEN_DEPTH_STEPS = 48
+-- Hook tip sits at mid-panel depth UV; cable FBO offset from tip walks the silhouette.
+local SCREEN_DEPTH_TIP_U = 64
+local SCREEN_DEPTH_TIP_V = 120
+local WORLD_OCCLUDE_Z0 = 0.05
+local WORLD_OCCLUDE_Z1 = 1.70
+local WORLD_OCCLUDE_COLUMN_HALF = 0.20
+local depthPixelsKept = {}
 
 local occVehA = Vector3f.new()
 local occVehB = Vector3f.new()
@@ -1064,12 +1076,34 @@ local function subtractInterval(spans, o0, o1)
 	return nextSpans
 end
 
-local function clipSpansByBoxes(spans, p0x, p0y, p0z, vx, vy, vz, rdx, rdy, rdz, boxes)
+local function clipSpansByBoxes(spans, p0x, p0y, p0z, vx, vy, vz, rdx, rdy, rdz, boxes, tMax)
 	for b = 1, #boxes do
-		local o0, o1 = occludeInterval(p0x, p0y, p0z, vx, vy, vz, rdx, rdy, rdz, boxes[b])
+		local o0, o1 = occludeInterval(p0x, p0y, p0z, vx, vy, vz, rdx, rdy, rdz, boxes[b], tMax)
 		spans = subtractInterval(spans, o0, o1)
 		if #spans == 0 then
 			return spans
+		end
+	end
+	return spans
+end
+
+-- Hide spans where the cable segment itself is inside a world AABB (meets panel / passes through wall).
+local function clipSpansInsideBoxes(spans, p0x, p0y, p0z, vx, vy, vz, boxes)
+	for b = 1, #boxes do
+		local box = boxes[b]
+		local uMin, uMax = 0.0, 1.0
+		uMin, uMax = clipAxisU(p0x, vx, box[1], box[4], uMin, uMax)
+		if uMin < uMax then
+			uMin, uMax = clipAxisU(p0y, vy, box[2], box[5], uMin, uMax)
+		end
+		if uMin < uMax then
+			uMin, uMax = clipAxisU(p0z, vz, box[3], box[6], uMin, uMax)
+		end
+		if uMin < uMax then
+			spans = subtractInterval(spans, uMin, uMax)
+			if #spans == 0 then
+				return spans
+			end
 		end
 	end
 	return spans
@@ -1158,34 +1192,382 @@ local function collectVehicleOccluders(dozer, path, allVehicles)
 	return occluders
 end
 
-local function visibleSpans(p0, p1, rdx, rdy, rdz, boxes, occluders)
-	local spans = { { 0.0, 1.0 } }
-	spans = clipSpansByBoxes(spans, p0.lx, p0.ly, p0.lz, p1.lx - p0.lx, p1.ly - p0.ly, p1.lz - p0.lz, rdx, rdy, rdz, boxes)
-	if #spans == 0 or not occluders then
+local function worldObjProps(obj)
+	if not obj then
+		return nil
+	end
+	local sprite = obj.getSprite and obj:getSprite() or nil
+	if sprite and sprite.getProperties then
+		local props = sprite:getProperties()
+		if props then
+			return props
+		end
+	end
+	return obj.getProperties and obj:getProperties() or nil
+end
+
+-- True wall / window / door-wall faces only. collide/Hoppable on approach tiles
+-- were adding slabs that cut the cable short of the facade.
+local function worldEdgeFaces(props)
+	if not props then
+		return false, false
+	end
+	local north = props:has(IsoFlagType.WallN) or props:has(IsoFlagType.WallNTrans)
+		or props:has(IsoFlagType.WindowN) or props:has(IsoFlagType.windowN)
+		or props:has(IsoFlagType.DoorWallN)
+		or props:has(IsoFlagType.WallNW)
+	local west = props:has(IsoFlagType.WallW) or props:has(IsoFlagType.WallWTrans)
+		or props:has(IsoFlagType.WindowW) or props:has(IsoFlagType.windowW)
+		or props:has(IsoFlagType.DoorWallW)
+		or props:has(IsoFlagType.WallNW)
+	return north, west
+end
+
+local function worldIsVolumeSolid(props)
+	if not props then
+		return false
+	end
+	-- solidfloor is the ground plane — never an occluder column.
+	return props:has(IsoFlagType.solid) or props:has(IsoFlagType.solidtrans)
+end
+
+local function addWorldNorthSlab(boxes, sx, sy, sz)
+	local pad = WORLD_OCCLUDE_FACE_PAD
+	local ext = WORLD_OCCLUDE_EXTERIOR
+	boxes[#boxes + 1] = {
+		sx - pad, sy - ext, sz + WORLD_OCCLUDE_Z0,
+		sx + 1.0 + pad, sy + WORLD_OCCLUDE_DEPTH, sz + WORLD_OCCLUDE_Z1,
+	}
+end
+
+local function addWorldWestSlab(boxes, sx, sy, sz)
+	local pad = WORLD_OCCLUDE_FACE_PAD
+	local ext = WORLD_OCCLUDE_EXTERIOR
+	boxes[#boxes + 1] = {
+		sx - ext, sy - pad, sz + WORLD_OCCLUDE_Z0,
+		sx + WORLD_OCCLUDE_DEPTH, sy + 1.0 + pad, sz + WORLD_OCCLUDE_Z1,
+	}
+end
+
+-- Security-screen face: window:isNorth() when present (same as winchScreenExteriorSquare).
+local function worldScreenFaces(sq, obj)
+	local window = CrawlerDozer.winchScreenWindow and CrawlerDozer.winchScreenWindow(sq) or nil
+	if window and window.isNorth then
+		if window:isNorth() then
+			return true, false
+		end
+		return false, true
+	end
+	local props = worldObjProps(obj)
+	if not props then
+		return false, false
+	end
+	if props:has(IsoFlagType.WallNTrans) or props:has(IsoFlagType.collideN) or props:has(IsoFlagType.cutN) then
+		return true, false
+	end
+	if props:has(IsoFlagType.WallWTrans) or props:has(IsoFlagType.collideW) or props:has(IsoFlagType.cutW) then
+		return false, true
+	end
+	return false, false
+end
+
+-- Keep CPU depth pixels after GPU upload so Lua getPixel works.
+local function ensureDepthPixels(dt)
+	local tileset = dt:getTileset()
+	local name = tileset:getName()
+	if depthPixelsKept[name] then
+		return true
+	end
+	tileset:setKeepPixels(true)
+	if dt:getPixels() == nil then
+		tileset:reload()
+	end
+	depthPixelsKept[name] = true
+	return true
+end
+
+local function resolveScreenDepthTex(obj)
+	local spr = obj:getSprite()
+	if not spr then
+		return nil, nil
+	end
+	local dt = spr.depthTexture
+	if not dt or dt:isEmpty() then
+		local name = spr:getName()
+		dt = TileDepthTextureManager.getInstance():getTextureFromTileName(name)
+	end
+	if not dt or dt:isEmpty() then
+		return nil, spr
+	end
+	ensureDepthPixels(dt)
+	return dt, spr
+end
+
+local function addScreenDepthOccluder(list, sq, obj, north, west)
+	if not north and not west then
+		return
+	end
+	local dt, spr = resolveScreenDepthTex(obj)
+	if not dt or not spr then
+		return
+	end
+	list[#list + 1] = {
+		obj = obj,
+		spr = spr,
+		dt = dt,
+		sx = sq:getX(),
+		sy = sq:getY(),
+		sz = sq:getZ(),
+		north = north == true,
+		west = west == true,
+	}
+end
+
+-- Depth UV = tip atlas UV + cable FBO offset from tip (same space the ribbon is drawn).
+-- Far approach stays OOB; near tip walks bar/gap texels instead of jumping into a solid block.
+local function worldToDepthUV(playerNum, zoom, occ, wx, wy, wz)
+	if occ.tipX == nil or occ.tipY == nil or occ.tipZ == nil then
+		return -1, -1
+	end
+	if wx == nil or wy == nil or wz == nil then
+		return -1, -1
+	end
+	local z = zoom
+	if not z or z < 0.01 then
+		z = 1.0
+	end
+	local tipFx, tipFy = worldToFbo(playerNum, occ.tipX, occ.tipY, occ.tipZ, z)
+	local fx, fy = worldToFbo(playerNum, wx, wy, wz, z)
+	return SCREEN_DEPTH_TIP_U + (fx - tipFx) / z, SCREEN_DEPTH_TIP_V + (fy - tipFy) / z
+end
+
+local function depthTexelSolid(dt, u, v)
+	local w = dt:getWidth()
+	local h = dt:getHeight()
+	if u < 0 or v < 0 or u >= w or v >= h then
+		return false
+	end
+	-- load(): alpha==0 → -1 (gap); alpha>0 → depth in [0,1] (bar metal).
+	return dt:getPixel(math.floor(u), math.floor(v)) >= 0.0
+end
+
+-- Hide where depth UV lands on solid bar texels (no world-face gate — iso overlap is screen-space).
+local function clipSpansByScreenDepth(spans, p0, p1, screens)
+	if not screens or #screens == 0 then
 		return spans
 	end
-	for i = 1, #occluders do
-		local occ = occluders[i]
-		local other = occ.vehicle
-		local la = other:getLocalPos(p0.x, p0.y, 0, occVehA)
-		local lb = other:getLocalPos(p1.x, p1.y, 0, occVehB)
-		if la and lb then
-			local p0x, p0z = la:x(), la:z()
-			local p1x, p1z = lb:x(), lb:z()
-			local p0y, p1y
-			if occ.isDozer then
-				p0y = p0.z - occ.baseZ
-				p1y = p1.z - occ.baseZ
-				spans = clipSpansByBoxes(spans, p0x, p0y, p0z, p1x - p0x, p1y - p0y, p1z - p0z, occ.rdx, occ.rdy, occ.rdz, occ.boxes)
-			else
-				p0y = (p0.z - occ.debugZ) * PHYSICS_FLOOR_M + VEHICLE_ORIGIN_Y_BIAS
-				p1y = (p1.z - occ.debugZ) * PHYSICS_FLOOR_M + VEHICLE_ORIGIN_Y_BIAS
-				spans = clipSpansByVehicleBoxes(spans, p0x, p0y, p0z, p1x - p0x, p1y - p0y, p1z - p0z, occ.rdx, occ.rdy, occ.rdz, occ.boxes)
+	local player = getPlayer()
+	if not player then
+		return spans
+	end
+	local playerNum = player:getPlayerNum()
+	local zoom = getCore():getZoom(playerNum)
+	local vx = p1.x - p0.x
+	local vy = p1.y - p0.y
+	local vz = p1.z - p0.z
+	local steps = SCREEN_DEPTH_STEPS
+	for si = 1, #screens do
+		local occ = screens[si]
+		local dt = occ.dt
+		local hide0 = nil
+		for i = 0, steps do
+			local t = i / steps
+			local x = p0.x + vx * t
+			local y = p0.y + vy * t
+			local z = p0.z + vz * t
+			local u, v = worldToDepthUV(playerNum, zoom, occ, x, y, z)
+			local solid = depthTexelSolid(dt, u, v)
+			if solid then
+				if hide0 == nil then
+					hide0 = math.max(0.0, (i - 0.5) / steps)
+				end
+			elseif hide0 ~= nil then
+				local hide1 = math.min(1.0, (i - 0.5) / steps)
+				spans = subtractInterval(spans, hide0, hide1)
+				hide0 = nil
+				if #spans == 0 then
+					return spans
+				end
 			end
+		end
+		if hide0 ~= nil then
+			spans = subtractInterval(spans, hide0, 1.0)
 			if #spans == 0 then
 				return spans
 			end
 		end
+	end
+	return spans
+end
+
+local function addWorldColumn(boxes, sx, sy, sz)
+	local cx = sx + 0.5
+	local cy = sy + 0.5
+	local h = WORLD_OCCLUDE_COLUMN_HALF
+	boxes[#boxes + 1] = {
+		cx - h, cy - h, sz + WORLD_OCCLUDE_Z0,
+		cx + h, cy + h, sz + WORLD_OCCLUDE_Z1,
+	}
+end
+
+local function addWorldFaceSlabs(boxes, sx, sy, sz, north, west)
+	if north then
+		addWorldNorthSlab(boxes, sx, sy, sz)
+	end
+	if west then
+		addWorldWestSlab(boxes, sx, sy, sz)
+	end
+end
+
+local function collectWorldOccluders(path)
+	if not path or #path < 1 then
+		return nil, nil
+	end
+	local cell = getCell()
+	if not cell then
+		return nil, nil
+	end
+	local minX, maxX = path[1].x, path[1].x
+	local minY, maxY = path[1].y, path[1].y
+	local minZ, maxZ = path[1].z, path[1].z
+	for i = 2, #path do
+		local p = path[i]
+		local px, py, pz = p.x, p.y, p.z
+		if px < minX then minX = px end
+		if px > maxX then maxX = px end
+		if py < minY then minY = py end
+		if py > maxY then maxY = py end
+		if pz < minZ then minZ = pz end
+		if pz > maxZ then maxZ = pz end
+	end
+	local x0 = math.floor(minX - WORLD_OCCLUDE_MARGIN)
+	local x1 = math.floor(maxX + WORLD_OCCLUDE_MARGIN)
+	local y0 = math.floor(minY - WORLD_OCCLUDE_MARGIN)
+	local y1 = math.floor(maxY + WORLD_OCCLUDE_MARGIN)
+	local z0 = math.floor(minZ)
+	local z1 = math.floor(maxZ)
+
+	local boxes = {}
+	local screenDepths = {}
+	for z = z0, z1 do
+		for x = x0, x1 do
+			for y = y0, y1 do
+				local sq = cell:getGridSquare(x, y, z)
+				if sq and sq.getObjects then
+					local sx, sy, sz = sq:getX(), sq:getY(), sq:getZ()
+					local objs = sq:getObjects()
+					local addedEdge = false
+					local addedScreen = false
+					-- Screen tile: depth silhouette only — never the window/wall solid volume.
+					for i = 0, objs:size() - 1 do
+						local obj = objs:get(i)
+						if obj and CrawlerDozer.winchIsSecurityScreen(obj) then
+							local north, west = worldScreenFaces(sq, obj)
+							local before = #screenDepths
+							addScreenDepthOccluder(screenDepths, sq, obj, north, west)
+							addedScreen = addedScreen or (#screenDepths > before)
+						end
+					end
+					if not addedScreen then
+						for i = 0, objs:size() - 1 do
+							local obj = objs:get(i)
+							if obj then
+								if CrawlerDozer.winchIsGarageDoor(obj) then
+									if CrawlerDozer.winchGarageDoorNorth(obj) then
+										addWorldNorthSlab(boxes, sx, sy, sz)
+										addedEdge = true
+									else
+										addWorldWestSlab(boxes, sx, sy, sz)
+										addedEdge = true
+									end
+								else
+									local props = worldObjProps(obj)
+									local north, west = worldEdgeFaces(props)
+									addWorldFaceSlabs(boxes, sx, sy, sz, north, west)
+									addedEdge = addedEdge or north or west
+									if not north and not west and not addedEdge and worldIsVolumeSolid(props) then
+										addWorldColumn(boxes, sx, sy, sz)
+									end
+								end
+							end
+						end
+						if not addedEdge then
+							local sqProps = sq.getProperties and sq:getProperties() or nil
+							local north, west = worldEdgeFaces(sqProps)
+							addWorldFaceSlabs(boxes, sx, sy, sz, north, west)
+							addedEdge = north or west
+						end
+						if not addedEdge and sq.getTree and sq:getTree() then
+							addWorldColumn(boxes, sx, sy, sz)
+						end
+					end
+				end
+			end
+		end
+	end
+	if #boxes == 0 then
+		boxes = nil
+	end
+	if #screenDepths == 0 then
+		screenDepths = nil
+	end
+	return boxes, screenDepths
+end
+
+local function visibleSpans(p0, p1, rdx, rdy, rdz, boxes, occluders, worldBoxes, screenDepths)
+	local spans = { { 0.0, 1.0 } }
+	spans = clipSpansByBoxes(spans, p0.lx, p0.ly, p0.lz, p1.lx - p0.lx, p1.ly - p0.ly, p1.lz - p0.lz, rdx, rdy, rdz, boxes)
+	if #spans == 0 then
+		return spans
+	end
+	if occluders then
+		for i = 1, #occluders do
+			local occ = occluders[i]
+			local other = occ.vehicle
+			local la = other:getLocalPos(p0.x, p0.y, 0, occVehA)
+			local lb = other:getLocalPos(p1.x, p1.y, 0, occVehB)
+			if la and lb then
+				local p0x, p0z = la:x(), la:z()
+				local p1x, p1z = lb:x(), lb:z()
+				local p0y, p1y
+				if occ.isDozer then
+					p0y = p0.z - occ.baseZ
+					p1y = p1.z - occ.baseZ
+					spans = clipSpansByBoxes(spans, p0x, p0y, p0z, p1x - p0x, p1y - p0y, p1z - p0z, occ.rdx, occ.rdy, occ.rdz, occ.boxes)
+				else
+					p0y = (p0.z - occ.debugZ) * PHYSICS_FLOOR_M + VEHICLE_ORIGIN_Y_BIAS
+					p1y = (p1.z - occ.debugZ) * PHYSICS_FLOOR_M + VEHICLE_ORIGIN_Y_BIAS
+					spans = clipSpansByVehicleBoxes(spans, p0x, p0y, p0z, p1x - p0x, p1y - p0y, p1z - p0z, occ.rdx, occ.rdy, occ.rdz, occ.boxes)
+				end
+				if #spans == 0 then
+					return spans
+				end
+			end
+		end
+	end
+	if worldBoxes and #worldBoxes > 0 then
+		local vx = p1.x - p0.x
+		local vy = p1.y - p0.y
+		local vz = p1.z - p0.z
+		spans = clipSpansInsideBoxes(spans, p0.x, p0.y, p0.z, vx, vy, vz, worldBoxes)
+		if #spans == 0 then
+			return spans
+		end
+		spans = clipSpansByBoxes(
+			spans,
+			p0.x, p0.y, p0.z,
+			vx, vy, vz,
+			3.0, 3.0, 1.0,
+			worldBoxes,
+			WORLD_OCCLUDE_T_MAX
+		)
+		if #spans == 0 then
+			return spans
+		end
+	end
+	-- Screens: hide where MetalBars depth texels are solid (gaps stay visible).
+	if screenDepths and #screenDepths > 0 then
+		spans = clipSpansByScreenDepth(spans, p0, p1, screenDepths)
 	end
 	return spans
 end
@@ -1238,7 +1620,44 @@ local function drawCableRibbon(tex, renderer, sx0, sy0, dx, dy, len, p0, p1, hal
 	end
 end
 
-local function drawCablePath(vehicle, path, totalDist, allVehicles)
+-- Guarantee screen depth / garage slab on the hooked tile (collection can miss sprite flags).
+local function appendAnchorOccluder(worldBoxes, screenDepths, kind, tx, ty, tz)
+	if (kind ~= "screen" and kind ~= "garage") or not tx or not ty then
+		return worldBoxes, screenDepths
+	end
+	local cell = getCell()
+	if not cell then
+		return worldBoxes, screenDepths
+	end
+	local sx = math.floor(tx)
+	local sy = math.floor(ty)
+	local sz = math.floor(tz or 0)
+	local sq = cell:getGridSquare(sx, sy, sz)
+	if not sq then
+		return worldBoxes, screenDepths
+	end
+	if kind == "garage" then
+		local door = CrawlerDozer.winchGarageDoorOnSquare and CrawlerDozer.winchGarageDoorOnSquare(sq) or nil
+		local north = CrawlerDozer.winchGarageDoorNorth and CrawlerDozer.winchGarageDoorNorth(door) or nil
+		worldBoxes = worldBoxes or {}
+		if north == false then
+			addWorldWestSlab(worldBoxes, sx, sy, sz)
+		else
+			addWorldNorthSlab(worldBoxes, sx, sy, sz)
+		end
+		return worldBoxes, screenDepths
+	end
+	local screen = CrawlerDozer.winchSecurityScreenOnSquare and CrawlerDozer.winchSecurityScreenOnSquare(sq) or nil
+	if not screen then
+		return worldBoxes, screenDepths
+	end
+	local north, west = worldScreenFaces(sq, screen)
+	screenDepths = screenDepths or {}
+	addScreenDepthOccluder(screenDepths, sq, screen, north, west)
+	return worldBoxes, screenDepths
+end
+
+local function drawCablePath(vehicle, path, totalDist, allVehicles, anchorKind, ax, ay, az)
 	if not path or #path < 2 then
 		return
 	end
@@ -1250,7 +1669,8 @@ local function drawCablePath(vehicle, path, totalDist, allVehicles)
 	end
 	local playerNum = player:getPlayerNum()
 	local zoom = getCore():getZoom(playerNum)
-	local halfW = math.max(CABLE_HALF_W, CABLE_HALF_W_MIN_ZOOM * zoom)
+	-- Thickness tracks zoom so the ribbon doesn't look fat/thin when zooming.
+	local halfW = math.max(CABLE_HALF_W_MIN_ZOOM, CABLE_HALF_W * zoom)
 	local renderer = getRenderer()
 
 	-- Orthographic PZ camera ray toward viewer is (+3, +3, +1) in (isoX, isoY, worldZ).
@@ -1262,7 +1682,24 @@ local function drawCablePath(vehicle, path, totalDist, allVehicles)
 	local rdz = bRay:z() - a:z()
 	local boxes = CrawlerDozer.bladeUp(vehicle) and OCCLUDE_BOXES_UP or OCCLUDE_BOXES_DOWN
 	local occluders = collectVehicleOccluders(vehicle, path, allVehicles)
-
+	local worldBoxes, screenDepths = collectWorldOccluders(path)
+	worldBoxes, screenDepths = appendAnchorOccluder(worldBoxes, screenDepths, anchorKind, ax, ay, az)
+	-- Tip-anchored UV only when hooked to a screen; never clip neighbors without tipX/Y/Z.
+	if anchorKind == "screen" and screenDepths and ax ~= nil and ay ~= nil and az ~= nil then
+		local tipSx, tipSy = math.floor(ax), math.floor(ay)
+		local tipOnly = nil
+		for i = 1, #screenDepths do
+			local o = screenDepths[i]
+			if o.sx == tipSx and o.sy == tipSy then
+				o.tipX, o.tipY, o.tipZ = ax, ay, az
+				tipOnly = { o }
+				break
+			end
+		end
+		screenDepths = tipOnly
+	else
+		screenDepths = nil
+	end
 	local uvStart = 0.0
 	local n = #path
 	for i = 1, n - 1 do
@@ -1274,7 +1711,7 @@ local function drawCablePath(vehicle, path, totalDist, allVehicles)
 		local dy = sy1 - sy0
 		local len = math.sqrt(dx * dx + dy * dy)
 		if len >= 0.5 then
-			local spans = visibleSpans(pa, pb, rdx, rdy, rdz, boxes, occluders)
+			local spans = visibleSpans(pa, pb, rdx, rdy, rdz, boxes, occluders, worldBoxes, screenDepths)
 			for s = 1, #spans do
 				local u0, u1 = spans[s][1], spans[s][2]
 				if not tex then
@@ -1348,7 +1785,7 @@ local function onPostRender()
 								wrapSides[vid]
 							)
 							wrapSides[vid] = usedSide
-							drawCablePath(vehicle, path, dist, allVehicles)
+							drawCablePath(vehicle, path, dist, allVehicles, nil, nil, nil, nil)
 						end
 					else
 						local w = CrawlerDozer.winchMod(vehicle)
@@ -1364,7 +1801,7 @@ local function onPostRender()
 									wrapSides[vid]
 								)
 								wrapSides[vid] = usedSide
-								drawCablePath(vehicle, path, dist, allVehicles)
+								drawCablePath(vehicle, path, dist, allVehicles, kind, tx, ty, tz)
 							end
 						else
 							local target = w and w.targetVehicleId and getVehicleById(w.targetVehicleId)
@@ -1380,7 +1817,7 @@ local function onPostRender()
 										wrapSides[vid]
 									)
 									wrapSides[vid] = usedSide
-									drawCablePath(vehicle, path, dist, allVehicles)
+									drawCablePath(vehicle, path, dist, allVehicles, nil, nil, nil, nil)
 								end
 							end
 						end
@@ -1391,6 +1828,10 @@ local function onPostRender()
 	end
 end
 
+if CrawlerDozer._winchOnPostUIDraw then
+	Events.OnPostUIDraw.Remove(CrawlerDozer._winchOnPostUIDraw)
+	CrawlerDozer._winchOnPostUIDraw = nil
+end
 if CrawlerDozer._winchOnPostRender then
 	Events.OnPostRender.Remove(CrawlerDozer._winchOnPostRender)
 end
@@ -1636,23 +2077,70 @@ local RIP_TARGET = {
 	screen = {
 		seconds = function() return CrawlerDozer.WINCH_SCREEN_RIP_SEC or 2.5 end,
 		command = "ripWinchScreen",
-		halo = "Security screen ripped free",
-		strainSound = nil,
+		strainSound = function()
+			return CrawlerDozer.WINCH_SCREEN_STRAIN_SOUND or "ZombieThumpMetalPoleGate"
+		end,
 		strainMs = function() return CrawlerDozer.WINCH_SCREEN_STRAIN_MS or 800 end,
-		shake = true,
+		shake = false,
 	},
 	garage = {
 		seconds = function() return CrawlerDozer.WINCH_GARAGE_RIP_SEC or 3.5 end,
 		command = "ripWinchGarageDoor",
-		halo = "Garage door ripped free",
 		strainSound = "ZombieThumpGarageDoor",
 		strainMs = function() return CrawlerDozer.WINCH_GARAGE_STRAIN_MS or 950 end,
 		shake = true,
 	},
 }
 local lastRipStrainMs = {}
--- Cached Hit_Door enum stolen once from a live door effect (false = unavailable).
+local screenShakeSettleMs = {}
+-- Cached Hit_Door enum stolen once from a forceable door (false = unavailable).
 local hitDoorEffect = nil
+
+local function stealHitDoorFrom(sampleObj, player)
+	if not sampleObj or not player or not sampleObj.forceStruggleEffects then
+		return nil
+	end
+	sampleObj:forceStruggleEffects(player)
+	local oref = sampleObj.getObjectRenderEffects and sampleObj:getObjectRenderEffects() or nil
+	local stolen = oref and oref.type or nil
+	if stolen ~= nil then
+		return stolen
+	end
+	return nil
+end
+
+-- Prefer sampleObj when forceable (garage); otherwise scan nearby doors so MetalBars
+-- screens can still get Hit_Door via setRenderEffect without forceStruggleEffects.
+local function findForceableDoorNear(player, radius)
+	if not player then
+		return nil
+	end
+	local cell = player:getCell()
+	if not cell then
+		return nil
+	end
+	local px = math.floor(player:getX())
+	local py = math.floor(player:getY())
+	local pz = math.floor(player:getZ())
+	local r = radius or 12
+	for x = px - r, px + r do
+		for y = py - r, py + r do
+			local sq = cell:getGridSquare(x, y, pz)
+			if sq then
+				local objs = sq:getObjects()
+				if objs then
+					for i = 0, objs:size() - 1 do
+						local o = objs:get(i)
+						if o and o.forceStruggleEffects then
+							return o
+						end
+					end
+				end
+			end
+		end
+	end
+	return nil
+end
 
 local function resolveHitDoorEffect(sampleObj)
 	if hitDoorEffect == false then
@@ -1667,18 +2155,15 @@ local function resolveHitDoorEffect(sampleObj)
 	end
 	-- RenderEffectType is not Lua-exposed; capture the enum via a one-shot struggle shudder.
 	local player = getPlayer()
-	if not sampleObj or not player or not sampleObj.forceStruggleEffects then
-		hitDoorEffect = false
-		return nil
+	local stolen = stealHitDoorFrom(sampleObj, player)
+	if not stolen then
+		stolen = stealHitDoorFrom(findForceableDoorNear(player, 16), player)
 	end
-	sampleObj:forceStruggleEffects(player)
-	local oref = sampleObj.getObjectRenderEffects and sampleObj:getObjectRenderEffects() or nil
-	local stolen = oref and oref.type or nil
-	if stolen ~= nil and sampleObj.setRenderEffect then
+	if stolen ~= nil then
 		hitDoorEffect = stolen
 		return hitDoorEffect
 	end
-	hitDoorEffect = false
+	-- Do not poison the cache on a MetalBars miss — retry next pulse once a door is in range.
 	return nil
 end
 
@@ -1698,8 +2183,62 @@ local function shakeFacadeObject(obj)
 	end
 end
 
+-- MetalBars screens: garage-style strain pulse (Hit_Door + short ±px kick, then rest).
+local screenShakeBase = { obj = nil, ox = nil, oy = nil, phase = 0 }
+
+local function resetScreenGrate(obj)
+	if not obj or screenShakeBase.obj ~= obj then
+		return
+	end
+	if obj.setOffsetX and screenShakeBase.ox ~= nil then
+		obj:setOffsetX(screenShakeBase.ox)
+	end
+	if obj.setOffsetY and screenShakeBase.oy ~= nil then
+		obj:setOffsetY(screenShakeBase.oy)
+	end
+	if obj.invalidateRenderChunkLevel then
+		obj:invalidateRenderChunkLevel(256)
+	end
+end
+
+local function pulseScreenGrate(obj)
+	if not obj then
+		return
+	end
+	if screenShakeBase.obj ~= obj then
+		screenShakeBase.obj = obj
+		screenShakeBase.ox = obj.getOffsetX and obj:getOffsetX() or 0
+		screenShakeBase.oy = obj.getOffsetY and obj:getOffsetY() or 0
+		screenShakeBase.phase = 0
+	end
+	-- Same Hit_Door pulse garage doors use (stolen enum / struggle).
+	shakeFacadeObject(obj)
+	if not obj.setOffsetX or not obj.setOffsetY then
+		return
+	end
+	local amp = math.floor(tonumber(CrawlerDozer.WINCH_SCREEN_SHAKE_PX) or 2)
+	if amp < 1 then
+		amp = 1
+	elseif amp > 3 then
+		amp = 3
+	end
+	screenShakeBase.phase = (screenShakeBase.phase or 0) + 1
+	local p = screenShakeBase.phase
+	local jx = (p % 2 == 0) and amp or -amp
+	local jy = (p % 4 < 2) and amp or -amp
+	obj:setOffsetX(screenShakeBase.ox + jx)
+	obj:setOffsetY(screenShakeBase.oy + jy)
+	if obj.invalidateRenderChunkLevel then
+		obj:invalidateRenderChunkLevel(256)
+	end
+end
+
 local function shakeRipTarget(kind, obj)
 	if not obj then
+		return
+	end
+	if kind == "screen" then
+		pulseScreenGrate(obj)
 		return
 	end
 	if kind == "garage" and CrawlerDozer.winchGarageDoorObjects then
@@ -1723,7 +2262,7 @@ local function shakeRipTarget(kind, obj)
 	shakeFacadeObject(obj)
 end
 
-local function tickRipTarget(player, vehicle, w, kind, obj, tx, ty, tz)
+local function tickRipTarget(vehicle, w, kind, obj, tx, ty, tz)
 	local cfg = RIP_TARGET[kind]
 	if not cfg then
 		return true
@@ -1749,7 +2288,6 @@ local function tickRipTarget(player, vehicle, w, kind, obj, tx, ty, tz)
 		screenRipProgress[vid] = nil
 		lastRipStrainMs[vid] = nil
 		sendAuth("unhookWinch", { vehicle = vid })
-		halo(player, "Winch line broke free")
 		return true
 	end
 
@@ -1801,6 +2339,9 @@ local function tickRipTarget(player, vehicle, w, kind, obj, tx, ty, tz)
 		local progress = (screenRipProgress[vid] or 0) + dt
 		screenRipProgress[vid] = progress
 		local strainSound = cfg.strainSound
+		if type(strainSound) == "function" then
+			strainSound = strainSound()
+		end
 		local strainMs = cfg.strainMs and cfg.strainMs() or nil
 		if strainMs then
 			local last = lastRipStrainMs[vid] or 0
@@ -1814,13 +2355,24 @@ local function tickRipTarget(player, vehicle, w, kind, obj, tx, ty, tz)
 				end
 				if cfg.shake then
 					shakeRipTarget(kind, obj)
+					if kind == "screen" then
+						local hold = tonumber(CrawlerDozer.WINCH_SCREEN_SHAKE_HOLD_MS) or 120
+						screenShakeSettleMs[vid] = nowMs + hold
+					end
 				end
 			end
+		end
+		if kind == "screen" and screenShakeSettleMs[vid] and nowMs >= screenShakeSettleMs[vid] then
+			resetScreenGrate(obj)
+			screenShakeSettleMs[vid] = nil
 		end
 		local need = cfg.seconds()
 		if progress >= need then
 			screenRipProgress[vid] = nil
 			lastRipStrainMs[vid] = nil
+			screenShakeSettleMs[vid] = nil
+			resetScreenGrate(obj)
+			screenShakeBase.obj = nil
 			w.reeling = false
 			local a = w.targetAnchor
 			sendAuth(cfg.command, {
@@ -1829,13 +2381,13 @@ local function tickRipTarget(player, vehicle, w, kind, obj, tx, ty, tz)
 				y = a and a.y or math.floor(ty),
 				z = a and a.z or math.floor(tz),
 			})
-			halo(player, cfg.halo)
 		end
 		return true
 	end
 
 	screenRipProgress[vid] = 0
 	lastRipStrainMs[vid] = nil
+	screenShakeSettleMs[vid] = nil
 	return true
 end
 
@@ -1850,11 +2402,10 @@ local function tickWorldAnchor(player, vehicle, w)
 		clearWinchHold()
 		restoreWinchEngineCut()
 		sendAuth("checkWinchAnchor", { vehicle = vehicle:getId() })
-		halo(player, "Winch anchor lost")
 		return true
 	end
 	if kind == "screen" or kind == "garage" then
-		return tickRipTarget(player, vehicle, w, kind, obj, tx, ty, tz)
+		return tickRipTarget(vehicle, w, kind, obj, tx, ty, tz)
 	end
 	local fair = CrawlerDozer.winchFairleadWorld(vehicle, fairPos)
 	if not fair then
@@ -1874,7 +2425,6 @@ local function tickWorldAnchor(player, vehicle, w)
 		clearWinchHold()
 		restoreWinchEngineCut()
 		sendAuth("unhookWinch", { vehicle = vid })
-		halo(player, "Winch line broke free")
 		return true
 	end
 
@@ -1954,10 +2504,6 @@ local function tickWorldAnchor(player, vehicle, w)
 				reeling = false,
 				allowPayOut = true,
 			})
-			if not lastLenNotify then
-				lastLenNotify = true
-				halo(player, "Winch fully reeled")
-			end
 			return true
 		end
 		-- Rear must face the anchor and sit on-centerline before any reel/haul.
@@ -2252,7 +2798,6 @@ local function onTick()
 		restoreWinchEngineCut()
 		clearPullState(target)
 		sendAuth("unhookWinch", { vehicle = vid })
-		halo(player, "Winch line broke free")
 		return
 	end
 
@@ -2355,10 +2900,6 @@ local function onTick()
 				w.reeling = false
 				clearWinchHold()
 				clearPullState(target)
-				if not lastLenNotify then
-					lastLenNotify = true
-					halo(player, "Winch fully reeled")
-				end
 			end
 			local now = getTimestampMs()
 			if now - lastReelSyncMs > 200 or stopped then
@@ -2470,6 +3011,25 @@ if CrawlerDozer._winchOnExitVehicle then
 end
 CrawlerDozer._winchOnExitVehicle = onExitVehicle
 Events.OnExitVehicle.Add(onExitVehicle)
+
+local function onServerCommand(module, command, args)
+	if module ~= CrawlerDozer.MODULE or command ~= "screenRipped" or not args then
+		return
+	end
+	if CrawlerDozer.Fx and CrawlerDozer.Fx.startScreenRip then
+		CrawlerDozer.Fx.startScreenRip(
+			args.sprite,
+			args.fromX, args.fromY, args.fromZ,
+			args.toX, args.toY, args.toZ
+		)
+	end
+end
+
+if CrawlerDozer._winchOnServerCommand then
+	Events.OnServerCommand.Remove(CrawlerDozer._winchOnServerCommand)
+end
+CrawlerDozer._winchOnServerCommand = onServerCommand
+Events.OnServerCommand.Add(onServerCommand)
 
 -- Run DozerImpulse after winch sets this tick's hold.
 if CrawlerDozer.rebindDozerImpulseLate then

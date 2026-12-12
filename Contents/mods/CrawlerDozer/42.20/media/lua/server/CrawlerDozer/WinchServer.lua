@@ -469,14 +469,40 @@ function CrawlerDozer.Server.ripWinchScreen(player, args)
 		transmit(vehicle)
 		return
 	end
-	local scrapSq = exteriorScrapSquare(sq, player)
-	CrawlerDozer.dropMetalBarsScrap(scrapSq or sq, player)
-	local soundSq = scrapSq or sq
-	local sm = getSoundManager and getSoundManager() or nil
-	if sm and sm.PlayWorldSoundImpl and soundSq then
-		sm:PlayWorldSoundImpl("BreakFurnitureMetal", false, soundSq:getX(), soundSq:getY(), soundSq:getZ(), 0, 20, 1.0, false)
+	local sprite = screen.getSprite and screen:getSprite() or nil
+	local spriteName = sprite and sprite.getName and sprite:getName() or nil
+	-- Scrap on the outdoor stand tile (toward the dozer). Fly hops toward the dozer.
+	local scrapSq = CrawlerDozer.winchScreenExteriorSquare(sq, vehicle:getX(), vehicle:getY())
+	if not scrapSq then
+		scrapSq = exteriorScrapSquare(sq, player) or sq
 	end
+	local landSq = CrawlerDozer.winchScreenRipLandSquare(sq, vehicle) or scrapSq
+	local fromX, fromY, fromZ = x, y, z
+	local toX = landSq:getX()
+	local toY = landSq:getY()
+	local toZ = landSq:getZ()
 	sq:transmitRemoveItemFromSquare(screen)
+	CrawlerDozer.dropMetalBarsScrap(scrapSq, player)
+	local sm = getSoundManager and getSoundManager() or nil
+	if sm and sm.PlayWorldSoundImpl then
+		sm:PlayWorldSoundImpl("BreakFurnitureMetal", false, toX, toY, toZ, 0, 20, 1.0, false)
+	end
+	addSound(player, toX, toY, toZ, CrawlerDozer.WINCH_SCREEN_BREAK_NOISE_RADIUS, 100)
+	-- Driver-local bust-out: SP/host draws here; dedicated sends screenRipped to the driver.
+	if spriteName and CrawlerDozer.Fx and CrawlerDozer.Fx.startScreenRip then
+		CrawlerDozer.Fx.startScreenRip(spriteName, fromX, fromY, fromZ, toX, toY, toZ)
+	end
+	if isServer() and spriteName then
+		sendServerCommand(player, CrawlerDozer.MODULE, "screenRipped", {
+			sprite = spriteName,
+			fromX = fromX,
+			fromY = fromY,
+			fromZ = fromZ,
+			toX = toX,
+			toY = toY,
+			toZ = toZ,
+		})
+	end
 	CrawlerDozer.clearWinchState(vehicle)
 	transmit(vehicle)
 end

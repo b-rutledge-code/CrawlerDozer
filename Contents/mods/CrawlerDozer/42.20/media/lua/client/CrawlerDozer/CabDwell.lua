@@ -131,27 +131,6 @@ local function setBreached(vehicle, value)
 	end
 end
 
-function CrawlerDozer.getDwellDebug()
-	local player = getPlayer()
-	local panic = 0
-	if player then
-		panic = player:getStats():get(CharacterStat.PANIC)
-	end
-	return {
-		meter = meter,
-		breached = breached,
-		quietMs = quietMs,
-		trackedVehicleId = trackedVehicleId,
-		panic = panic,
-		breachPanic = CrawlerDozer.DWELL_BREACH_PANIC,
-	}
-end
-
-function CrawlerDozer.debugSpikeBreachPanic()
-	spikeBreachPanic(getPlayer())
-	return CrawlerDozer.getDwellDebug()
-end
-
 -- Remove before redefine so reload_lua_file does not stack handlers.
 Events.OnPlayerUpdate.Remove(CrawlerDozer.onDwellPlayerUpdate)
 Events.OnEnterVehicle.Remove(CrawlerDozer.onDwellEnterVehicle)

@@ -4,9 +4,6 @@
 require "CrawlerDozer/CrawlerDozerConfig"
 
 CrawlerDozer = CrawlerDozer or {}
-CrawlerDozer._skipTrackAnim = false
--- Per-vehicle debug band override (never global — each dozer keeps its own Track_Run state).
-CrawlerDozer._forceTrackBandById = CrawlerDozer._forceTrackBandById or {}
 
 local LEFT_PARTS = { "TrackLeft", "SprocketLeft" }
 local RIGHT_PARTS = { "TrackRight", "SprocketRight" }
@@ -36,6 +33,11 @@ local function bandForSpeed(kmh)
 	return "Fwd" .. tier
 end
 
+function CrawlerDozer.trackBands(vehicle)
+	local leftKmh, rightKmh = CrawlerDozer.trackRatesKmh(vehicle)
+	return bandForSpeed(leftKmh), bandForSpeed(rightKmh)
+end
+
 local function playSide(vehicle, parts, band)
 	for i = 1, #parts do
 		local part = vehicle:getPartById(parts[i])
@@ -53,17 +55,7 @@ local function updateDozer(vehicle, now)
 		st = { left = nil, right = nil, lastPlay = 0 }
 		stateById[id] = st
 	end
-	local forced = CrawlerDozer._forceTrackBandById[id]
-	local leftBand
-	local rightBand
-	if forced then
-		leftBand = forced
-		rightBand = forced
-	else
-		local leftKmh, rightKmh = CrawlerDozer.trackRatesKmh(vehicle)
-		leftBand = bandForSpeed(leftKmh)
-		rightBand = bandForSpeed(rightKmh)
-	end
+	local leftBand, rightBand = CrawlerDozer.trackBands(vehicle)
 	local due = (now - st.lastPlay) >= REASSERT_MS
 	if leftBand ~= st.left or due then
 		playSide(vehicle, LEFT_PARTS, leftBand)
@@ -78,10 +70,6 @@ local function updateDozer(vehicle, now)
 end
 
 local function onTick()
-	-- TEMP: skip while diagnosing skinned bind-pose orientation.
-	if CrawlerDozer._skipTrackAnim then
-		return
-	end
 	local player = getSpecificPlayer(0)
 	if not player then
 		return
@@ -102,11 +90,6 @@ local function onTick()
 	for id, _ in pairs(stateById) do
 		if not seen[id] then
 			stateById[id] = nil
-		end
-	end
-	for id, _ in pairs(CrawlerDozer._forceTrackBandById) do
-		if not seen[id] then
-			CrawlerDozer._forceTrackBandById[id] = nil
 		end
 	end
 end

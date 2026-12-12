@@ -44,10 +44,15 @@ echo "Copying 42.20..."
 cp -r "$SRC/42.20" "$CONTENTS_MOD/"
 
 cp "$PROJECT_ROOT/workshop.txt" "$WORKSHOP_MOD/"
+# Prefer motion preview when present (Steam Workshop thumb); keep PNG as fallback / still.
+if [ -f "$PROJECT_ROOT/preview.gif" ]; then
+    cp "$PROJECT_ROOT/preview.gif" "$WORKSHOP_MOD/"
+    echo "Staged preview.gif (motion thumb)"
+fi
 if [ -f "$PROJECT_ROOT/preview.png" ]; then
     cp "$PROJECT_ROOT/preview.png" "$WORKSHOP_MOD/"
-else
-    echo "No preview.png at mod root — add one for the Workshop thumb"
+elif [ ! -f "$PROJECT_ROOT/preview.gif" ]; then
+    echo "No preview.gif / preview.png at mod root — add one for the Workshop thumb"
 fi
 
 echo "Cleaning up..."

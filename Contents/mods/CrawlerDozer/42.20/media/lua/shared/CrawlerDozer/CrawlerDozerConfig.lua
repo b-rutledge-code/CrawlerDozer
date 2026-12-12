@@ -244,9 +244,19 @@ CrawlerDozer.WINCH_SELF_ALIGN_LAT_CUT = 1.4
 CrawlerDozer.WINCH_TREE_SHUDDER_MS = 900
 CrawlerDozer.WINCH_TREE_CHECK_MS = 1000
 -- Security-screen rip targets (MetalBars + makeWindowInvincible): smash glass, then reel grate off.
-CrawlerDozer.WINCH_SCREEN_Z_OFFSET = 0.55
+-- Hook dead-center on the panel; Z ≈ ⅔ up visible MetalBars (iso; ≥0.70 read as top rail).
+CrawlerDozer.WINCH_SCREEN_Z_OFFSET = 0.50
 CrawlerDozer.WINCH_SCREEN_RIP_SEC = 2.5
-CrawlerDozer.WINCH_SCREEN_STRAIN_MS = 800
+-- Strain audio while reeling (no in-frame grate shake).
+CrawlerDozer.WINCH_SCREEN_STRAIN_MS = 950
+CrawlerDozer.WINCH_SCREEN_STRAIN_SOUND = "ZombieThumpMetalPoleGate"
+CrawlerDozer.WINCH_SCREEN_SHAKE_HOLD_MS = 120
+CrawlerDozer.WINCH_SCREEN_SHAKE_PX = 2
+-- Driver-local bust-out overlay after the tile leaves (same pattern as tree fall).
+CrawlerDozer.WINCH_SCREEN_FLY_MS = 700
+CrawlerDozer.WINCH_SCREEN_LAND_FRAC = 0.55
+CrawlerDozer.WINCH_SCREEN_FADE_FRAC = 0.75
+CrawlerDozer.WINCH_SCREEN_BREAK_NOISE_RADIUS = 45
 -- Garage-door rip targets (closed multi-tile IsoDoor / IsoThumpable): hook bottom center, reel off.
 CrawlerDozer.WINCH_GARAGE_Z_OFFSET = 0.05
 CrawlerDozer.WINCH_GARAGE_RIP_SEC = 3.5
@@ -1778,7 +1788,9 @@ function CrawlerDozer.winchScreenGlassSmashed(sq)
 end
 
 -- Sidewalk / outdoor stand tile for a screened window (never the room interior).
-function CrawlerDozer.winchScreenExteriorSquare(sq)
+-- Optional towardX/towardY (usually the dozer): pick the wall-axis neighbor closer to
+-- that point so a fixed N/W default cannot step into the room.
+function CrawlerDozer.winchScreenExteriorSquare(sq, towardX, towardY)
 	if not sq then
 		return nil
 	end
@@ -1800,10 +1812,70 @@ function CrawlerDozer.winchScreenExteriorSquare(sq)
 	if north == nil then
 		return nil
 	end
+	local a, b
 	if north then
-		return sq:getAdjacentSquare(IsoDirections.N)
+		a = sq:getAdjacentSquare(IsoDirections.N)
+		b = sq:getAdjacentSquare(IsoDirections.S)
+	else
+		a = sq:getAdjacentSquare(IsoDirections.W)
+		b = sq:getAdjacentSquare(IsoDirections.E)
 	end
-	return sq:getAdjacentSquare(IsoDirections.W)
+	if towardX and towardY and a and b then
+		local ax, ay = a:getX() + 0.5, a:getY() + 0.5
+		local bx, by = b:getX() + 0.5, b:getY() + 0.5
+		local da = (ax - towardX) * (ax - towardX) + (ay - towardY) * (ay - towardY)
+		local db = (bx - towardX) * (bx - towardX) + (by - towardY) * (by - towardY)
+		if da <= db then
+			return a
+		end
+		return b
+	end
+	if north then
+		return a
+	end
+	return a
+end
+
+-- Bust-out landing: a short hop toward the dozer on the outdoor side of the wall.
+function CrawlerDozer.winchScreenRipLandSquare(sq, vehicle)
+	if not sq then
+		return nil
+	end
+	local vx = vehicle and vehicle.getX and vehicle:getX() or nil
+	local vy = vehicle and vehicle.getY and vehicle:getY() or nil
+	local exterior = CrawlerDozer.winchScreenExteriorSquare(sq, vx, vy)
+	if not vx or not vy then
+		return exterior or sq
+	end
+	local sx, sy = sq:getX() + 0.5, sq:getY() + 0.5
+	local dx, dy = vx - sx, vy - sy
+	local len = math.sqrt(dx * dx + dy * dy)
+	if len < 0.05 then
+		return exterior or sq
+	end
+	dx, dy = dx / len, dy / len
+	-- ~2 tiles toward the fairlead so the fly reads as a pull, not a one-tile nudge.
+	local hop = 2.0
+	if hop > len - 0.5 then
+		hop = math.max(1.0, len - 0.5)
+	end
+	local cell = sq.getCell and sq:getCell() or getCell()
+	local land = cell and cell:getGridSquare(
+		math.floor(sx + dx * hop),
+		math.floor(sy + dy * hop),
+		sq:getZ()
+	) or nil
+	if land and exterior then
+		-- Keep the landing on the outdoor half-plane of the wall.
+		local ex = exterior:getX() + 0.5 - sx
+		local ey = exterior:getY() + 0.5 - sy
+		local lx = land:getX() + 0.5 - sx
+		local ly = land:getY() + 0.5 - sy
+		if lx * ex + ly * ey < 0 then
+			return exterior
+		end
+	end
+	return land or exterior or sq
 end
 
 -- Adj tiles that are not the exterior stand tile (exclude so walkAdj never paths inside).
@@ -1882,6 +1954,7 @@ function CrawlerDozer.winchAnchor(w)
 	if kind == "boulder" then
 		zOff = CrawlerDozer.WINCH_BOULDER_Z_OFFSET
 	elseif kind == "screen" then
+		-- Dead center of the panel tile; height from WINCH_SCREEN_Z_OFFSET.
 		zOff = CrawlerDozer.WINCH_SCREEN_Z_OFFSET
 	elseif kind == "garage" then
 		local _, ax, ay = CrawlerDozer.winchGarageDoorCenter(obj)

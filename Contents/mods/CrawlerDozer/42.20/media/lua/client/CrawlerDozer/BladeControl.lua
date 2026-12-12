@@ -7,12 +7,6 @@ require "CrawlerDozer/VehicleRadial"
 
 CrawlerDozer = CrawlerDozer or {}
 
-local HALO = {
-	[CrawlerDozer.BLADE_HEIGHT_UP] = "Blade raising",
-	[CrawlerDozer.BLADE_HEIGHT_GROUND] = "Blade ground level",
-	[CrawlerDozer.BLADE_HEIGHT_DIG] = "Blade digging",
-}
-
 local BLADE_RADIAL_LABEL = {
 	[CrawlerDozer.BLADE_HEIGHT_UP] = "Blade: Up",
 	[CrawlerDozer.BLADE_HEIGHT_GROUND] = "Blade: Ground",
@@ -47,9 +41,6 @@ local function applyBlade(vehicle, height)
 		CrawlerDozer.BladeAnim.setTarget(vehicle, nextHeight, false)
 	end
 	local player = getPlayer()
-	if player then
-		HaloTextHelper.addGoodText(player, HALO[nextHeight] or "Blade moving")
-	end
 	if isClient() then
 		sendClientCommand(player, CrawlerDozer.MODULE, "setBlade", {
 			vehicle = vehicle:getId(),

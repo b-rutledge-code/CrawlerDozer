@@ -11,7 +11,7 @@ Do not freeze a compensator script rotate as “plant done” while crawl is ope
 ## Proven (API / plumbing)
 
 1. Per-side skinned FBX + `VehicleSkeleton` + `playPartAnim` + speed→band Lua loads and switches bands.
-2. Per-vehicle debug force is `CrawlerDozer._forceTrackBandById[vehicleId]` (global force locksteps every dozer).
+2. Per-vehicle debug force is `CrawlerDozer._forceTrackBandById` in `dev/` EnterDebug, applied by wrapping `CrawlerDozer.trackBands`.
 3. Non-wheel part script Y/Z are negated at render (`BaseVehicle` `rotateYZ = -1`).
 4. `animate = FALSE` on a part anim keeps the clip from driving shoe motion (rest / plant check).
 5. AnimationTrack bone cap is 60 per part; CR4358 pitch (~41 shoes/side + `Vehicle_bone`) fits a per-side FBX.
@@ -27,7 +27,7 @@ Do not freeze a compensator script rotate as “plant done” while crawl is ope
 2. **Compensator Static sample (2026-11-27):** script `90 180 180` + FBX axes `Y`/`Z` + bake `(0, 180, 180)` — durable Static plant (user + rebuild). Same pair on skinned passes Static. Under **Fwd3 in PZ**, shoes fragment / spike near the machine (funky crawl). Blender reimport of that skinned FBX (axes `Y`/`Z`) keeps the oval after the axis-aligned-bone fix.
 3. **Measurement that produced that Static sample:** under `90 180 180`, bake `(0, 180, 0)` → peak up, high-drive front; same FBX at script `0` → no fit; +Z yaw → bake `(0, 180, 180)` → Static fit. That bake is a **residual under the compensator**, not a full rotate-`0` plant bake.
 4. **Guessed flips** (script Euler, FBX axes, mesh bake 180s without measuring the error) have revisited the same miss shapes on this line.
-5. **Parked + spinning belts** have often been leftover `_forceTrackBandById` Fwd/Rev — check force map first.
+5. **Parked + spinning belts** have often been leftover `_forceTrackBandById` Fwd/Rev from the dev overlay — check that map first.
 6. **Method B A/B (2026-11-27):** same skinned FBX, live script rotate `0 0 0`, force Fwd3. Plant wrong as expected (vertical / skewed). **Crawl still shredded** (detached / spiked shoes — no coherent oval). Clearing compensator rotate alone does not fix shoe deltas on this FBX.
 
 ## Working hypotheses (unproven)

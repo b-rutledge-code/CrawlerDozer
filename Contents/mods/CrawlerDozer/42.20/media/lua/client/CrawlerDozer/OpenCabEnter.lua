@@ -205,9 +205,7 @@ end
 CrawlerDozer._vanillaProcessEnter = CrawlerDozer._vanillaProcessEnter or ISVehicleMenu.processEnter
 function ISVehicleMenu.processEnter(playerObj, vehicle, seat)
 	if isDozer(vehicle) then
-		if not vehicle:isSeatInstalled(0) then
-			HaloTextHelper.addBadText(playerObj, getText("IGUI_PlayerText_VehicleSeatRemoved"))
-		else
+		if vehicle:isSeatInstalled(0) then
 			enterOpenCab(playerObj, vehicle, 0)
 		end
 		return
@@ -251,7 +249,6 @@ function ISVehicleMenu.onExit(playerObj, seatFrom)
 			ISTimedActionQueue.add(ISStopVehicle:new(playerObj))
 		end
 	elseif not vehicle:isStopped() then
-		HaloTextHelper.addBadText(playerObj, getText("IGUI_PlayerText_CanNotExitFromMovingCar"))
 		vehicle:updateHasExtendOffsetForExitEnd(playerObj)
 		return
 	end

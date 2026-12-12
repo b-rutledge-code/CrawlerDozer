@@ -562,9 +562,6 @@ function CrawlerDozerOperatorDashboard:onClickWinch()
 	if not self.vehicle then return end
 	local w = CrawlerDozer.winchMod(self.vehicle)
 	if not w or w.state ~= CrawlerDozer.WINCH_STATE_HOOKED then
-		if self.character then
-			HaloTextHelper.addGoodText(self.character, "Hook the winch first")
-		end
 		return
 	end
 	if w.reeling then

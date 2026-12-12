@@ -1,4 +1,4 @@
--- Vanilla IsoTree.dropWood mix, plus the jumbo stump sprite when that tree defines one.
+-- Vanilla IsoTree.dropWood mix. Dig knock drops logs only.
 -- Item full types match the ItemKey calls in IsoTree.dropWood.
 
 require "CrawlerDozer/CrawlerDozerConfig"
