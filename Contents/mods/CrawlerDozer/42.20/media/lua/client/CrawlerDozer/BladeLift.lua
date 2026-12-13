@@ -9,6 +9,7 @@ CrawlerDozer.BladeLift = CrawlerDozer.BladeLift or {}
 local forward = Vector3f.new()
 local velScratch = Vector3f.new()
 local authTargetId = nil
+local lastApplyMs = 0
 
 local function releaseAuth()
 	if not authTargetId then
@@ -35,7 +36,7 @@ end
 
 local function applyPitchCouple(dozer, target, tipX, tipY, tipZ)
 	if not target or not target.applyImpulseGeneric then
-		return
+		return false
 	end
 	if target.setPhysicsActive then
 		target:setPhysicsActive(true)
@@ -46,7 +47,6 @@ local function applyPitchCouple(dozer, target, tipX, tipY, tipZ)
 	local mass = target.getFudgedMass and target:getFudgedMass() or target:getMass()
 	local desired = CrawlerDozer.BLADE_LIFT_DESIRED_UP
 	local err = desired - vUp
-	local scale = CrawlerDozer.BLADE_LIFT_BULLET_SCALE
 	local upLua
 
 	if err > 0 then
@@ -55,14 +55,14 @@ local function applyPitchCouple(dozer, target, tipX, tipY, tipZ)
 		if strength > cap then
 			strength = cap
 		end
-		upLua = strength / scale
+		upLua = strength
 	else
-		-- At/above desired up speed: equal couple so the rest of the raise only pitches.
-		upLua = (mass * CrawlerDozer.BLADE_LIFT_CAP * 0.25) / scale
+		-- At/above desired up speed: mild equal couple so the raise keeps pitching.
+		upLua = mass * CrawlerDozer.BLADE_LIFT_PITCH_ONLY
 	end
 
 	if upLua < 0.01 then
-		return
+		return false
 	end
 
 	local downLua = upLua
@@ -83,10 +83,13 @@ local function applyPitchCouple(dozer, target, tipX, tipY, tipZ)
 	local bx = target:getX() - fx * back
 	local by = target:getY() - fy * back
 	local bz = target:getZ()
+	-- Contact at tip XY, floor Z (same as tree-push shudder lever layout).
+	local cz = dozer:getZ()
 
-	-- dir (0,0,±1) → Bullet up/down; fromZ feeds vertical lever (see BaseVehicle.applyImpulseGeneric).
-	target:applyImpulseGeneric(tipX, tipY, tipZ, 0, 0, 1, upLua)
+	-- dir (0,0,±1) → Bullet up/down via applyImpulseGeneric remap.
+	target:applyImpulseGeneric(tipX, tipY, cz, 0, 0, 1, upLua)
 	target:applyImpulseGeneric(bx, by, bz, 0, 0, -1, downLua)
+	return true, upLua, downLua, vUp, err
 end
 
 -- dozer: local player's driven crawler. angle: current BladeAnim hinge degrees.
@@ -115,9 +118,55 @@ function CrawlerDozer.BladeLift.tick(dozer, angle)
 	end
 
 	ensureAuth(dozer, target)
-	applyPitchCouple(dozer, target, tipX, tipY, tipZ)
+	local ok, upLua, downLua, vUp, err = applyPitchCouple(dozer, target, tipX, tipY, tipZ)
+	if ok then
+		local now = getTimestampMs()
+		if now - lastApplyMs > 400 then
+			lastApplyMs = now
+			print(string.format(
+				"[CrawlerDozer] bladeLift target=%s up=%.2f down=%.2f vUp=%.3f err=%.3f angle=%.1f",
+				tostring(target:getId()), upLua, downLua, vUp, err, angle
+			))
+		end
+	end
 end
 
 function CrawlerDozer.BladeLift.clear()
 	releaseAuth()
+end
+
+-- Debug probe: contact + tip + whether raise would apply.
+function CrawlerDozer.BladeLift.probe(dozer)
+	if not dozer then
+		return { ok = false, error = "no_dozer" }
+	end
+	local angle = 0
+	if CrawlerDozer.BladeAnim and CrawlerDozer.BladeAnim.getAngle then
+		angle = CrawlerDozer.BladeAnim.getAngle(dozer) or 0
+	end
+	local targetAng = CrawlerDozer.bladeAngleForHeight(CrawlerDozer.bladeHeight(dozer))
+	local raising = targetAng < angle
+	local target = CrawlerDozer.findBladeLiftTarget(dozer)
+	local tipX, tipY, tipZ = CrawlerDozer.bladeLiftTipWorld(dozer, angle)
+	local loc = nil
+	if target then
+		local p = dozer:getLocalPos(target:getX(), target:getY(), target:getZ(), Vector3f.new())
+		loc = { x = p:x(), z = p:z() }
+	end
+	return {
+		ok = true,
+		bladeHeight = CrawlerDozer.bladeHeight(dozer),
+		angle = angle,
+		targetAngle = targetAng,
+		raising = raising,
+		speed = CrawlerDozer.forwardKmh(dozer),
+		hasLift = CrawlerDozer.BladeLift.tick ~= nil,
+		targetId = target and target:getId() or nil,
+		targetScript = target and target:getScript() and target:getScript():getName() or nil,
+		localPos = loc,
+		tip = tipX and { x = tipX, y = tipY, z = tipZ } or nil,
+		cap = CrawlerDozer.BLADE_LIFT_CAP,
+		gain = CrawlerDozer.BLADE_LIFT_GAIN,
+		authTargetId = authTargetId,
+	}
 end

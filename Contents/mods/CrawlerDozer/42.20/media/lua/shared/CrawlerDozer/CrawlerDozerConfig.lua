@@ -146,13 +146,14 @@ CrawlerDozer.BLADE_LIFT_Z_MAX = 4.5
 CrawlerDozer.BLADE_LIFT_MAX_KMH = 4.0
 -- Tip rise over Ground→Up (meters). Matches ~0.9 m Up pose tip rise.
 CrawlerDozer.BLADE_LIFT_TIP_RISE_M = 0.9
--- Pitch couple via applyImpulseGeneric (*30 Bullet): Lua strength = Bullet / 30.
-CrawlerDozer.BLADE_LIFT_GAIN = 3.0
-CrawlerDozer.BLADE_LIFT_CAP = 0.6
-CrawlerDozer.BLADE_LIFT_DESIRED_UP = 0.30
-CrawlerDozer.BLADE_LIFT_DOWN_FRAC = 0.55
+-- Pitch couple via applyImpulseGeneric (engine *30). Lua strength is mass mul,
+-- same units as PUSH_SHUDDER_KICK (0.6) — do not pre-divide by 30.
+CrawlerDozer.BLADE_LIFT_GAIN = 8.0
+CrawlerDozer.BLADE_LIFT_CAP = 0.35
+CrawlerDozer.BLADE_LIFT_DESIRED_UP = 0.45
+CrawlerDozer.BLADE_LIFT_DOWN_FRAC = 0.40
 CrawlerDozer.BLADE_LIFT_DOWN_BACK = 1.2
-CrawlerDozer.BLADE_LIFT_BULLET_SCALE = 30.0
+CrawlerDozer.BLADE_LIFT_PITCH_ONLY = 0.12
 -- Shared proximity scan radius (covers crush nose + cab dwell).
 CrawlerDozer.PROX_SCAN = 4
 -- Shared corpse scan refresh (BladePush / ZombieCrush read live positions between scans).
