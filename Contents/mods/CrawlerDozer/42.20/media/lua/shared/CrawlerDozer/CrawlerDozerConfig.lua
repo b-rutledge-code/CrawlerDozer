@@ -139,6 +139,20 @@ CrawlerDozer.BLADE_PLOW_STAGGER_MS = 900
 CrawlerDozer.BLADE_PLOW_STAGGER_MOD = "crawlerDozerPlowStaggerAt"
 -- Corpses only plow while rolling forward (or jammed forward with gas).
 CrawlerDozer.BLADE_CORPSE_PLOW_MIN_KMH = 0.2
+-- Blade vehicle lift: Ground face contact → raise tips the car's near end.
+-- Local XZ strip; Z covers chassis front through a sedan half-length past tip.
+CrawlerDozer.BLADE_LIFT_HX = 1.35
+CrawlerDozer.BLADE_LIFT_Z_MAX = 4.5
+CrawlerDozer.BLADE_LIFT_MAX_KMH = 4.0
+-- Tip rise over Ground→Up (meters). Matches ~0.9 m Up pose tip rise.
+CrawlerDozer.BLADE_LIFT_TIP_RISE_M = 0.9
+-- Pitch couple via applyImpulseGeneric (*30 Bullet): Lua strength = Bullet / 30.
+CrawlerDozer.BLADE_LIFT_GAIN = 3.0
+CrawlerDozer.BLADE_LIFT_CAP = 0.6
+CrawlerDozer.BLADE_LIFT_DESIRED_UP = 0.30
+CrawlerDozer.BLADE_LIFT_DOWN_FRAC = 0.55
+CrawlerDozer.BLADE_LIFT_DOWN_BACK = 1.2
+CrawlerDozer.BLADE_LIFT_BULLET_SCALE = 30.0
 -- Shared proximity scan radius (covers crush nose + cab dwell).
 CrawlerDozer.PROX_SCAN = 4
 -- Shared corpse scan refresh (BladePush / ZombieCrush read live positions between scans).
@@ -484,6 +498,81 @@ function CrawlerDozer.bladePlowWanted(vehicle)
 		return false
 	end
 	return CrawlerDozer.forwardKmh(vehicle) >= CrawlerDozer.BLADE_PLOW_REVERSE_KMH
+end
+
+local bladeLiftLocal = Vector3f.new()
+local bladeLiftTip = Vector3f.new()
+
+-- Unoccupied vehicle center in the blade lift strip (same floor).
+function CrawlerDozer.inBladeLiftZone(dozer, other)
+	if not dozer or not other or other == dozer then
+		return false
+	end
+	if other.getDriver and other:getDriver() then
+		return false
+	end
+	if math.floor(dozer:getZ()) ~= math.floor(other:getZ()) then
+		return false
+	end
+	local pos = dozer:getLocalPos(other:getX(), other:getY(), other:getZ(), bladeLiftLocal)
+	local lx, lz = pos:x(), pos:z()
+	if math.abs(lx) > CrawlerDozer.BLADE_LIFT_HX then
+		return false
+	end
+	local zRear = CrawlerDozer.bladePlowChassisFront(dozer) - 0.15
+	if lz < zRear or lz > CrawlerDozer.BLADE_LIFT_Z_MAX then
+		return false
+	end
+	return true
+end
+
+-- Nearest unoccupied vehicle on the blade face, or nil.
+function CrawlerDozer.findBladeLiftTarget(dozer)
+	if not dozer then
+		return nil
+	end
+	local cell = dozer.getCell and dozer:getCell() or getCell()
+	if not cell then
+		return nil
+	end
+	local vehicles = cell:getVehicles()
+	if not vehicles then
+		return nil
+	end
+	local best, bestLz = nil, nil
+	local it = vehicles:iterator()
+	while it:hasNext() do
+		local other = it:next()
+		if CrawlerDozer.inBladeLiftZone(dozer, other) then
+			local pos = dozer:getLocalPos(other:getX(), other:getY(), other:getZ(), bladeLiftLocal)
+			local lz = pos:z()
+			if not bestLz or lz < bestLz then
+				best, bestLz = other, lz
+			end
+		end
+	end
+	return best
+end
+
+-- Blade tip iso XY + contact height (attachment Z + hinge rise). Returns tipX, tipY, tipZ.
+function CrawlerDozer.bladeLiftTipWorld(dozer, angle, out)
+	out = out or bladeLiftTip
+	local tip = dozer:getAttachmentWorldPos("blade", out)
+	if not tip then
+		return nil
+	end
+	local span = CrawlerDozer.BLADE_ANGLE_GROUND - CrawlerDozer.BLADE_ANGLE_UP
+	local rise = 0
+	if span > 0.001 and angle ~= nil then
+		local t = (CrawlerDozer.BLADE_ANGLE_GROUND - angle) / span
+		if t < 0 then
+			t = 0
+		elseif t > 1 then
+			t = 1
+		end
+		rise = CrawlerDozer.BLADE_LIFT_TIP_RISE_M * t
+	end
+	return tip:x(), tip:y(), tip:z() + rise
 end
 
 -- Living zombie eligible for blade plow (active Bullet ragdolls stay on crush).

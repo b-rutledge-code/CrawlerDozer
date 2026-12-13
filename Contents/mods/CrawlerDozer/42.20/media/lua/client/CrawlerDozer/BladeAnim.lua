@@ -2,6 +2,7 @@
 -- Target comes from modData.bladeHeight; scrape/push wait for bladeFullyDig.
 
 require "CrawlerDozer/CrawlerDozerConfig"
+require "CrawlerDozer/BladeLift"
 
 CrawlerDozer = CrawlerDozer or {}
 CrawlerDozer.BladeAnim = CrawlerDozer.BladeAnim or {}
@@ -350,6 +351,22 @@ local function updateDozer(vehicle, dt)
 	syncVisibilityIfNeeded(vehicle, pose, part)
 end
 
+-- Tip rising into a car: pitch couple from BladeLift (no separate OnTick).
+local function tickBladeLift(vehicle, pose, localPlayer)
+	if not CrawlerDozer.BladeLift or not CrawlerDozer.BladeLift.tick then
+		return
+	end
+	if not localPlayer or vehicle:getDriver() ~= localPlayer then
+		return
+	end
+	-- Raise = tip rises = angle decreases toward a lower target.
+	if pose.target < pose.angle then
+		CrawlerDozer.BladeLift.tick(vehicle, pose.angle)
+	elseif CrawlerDozer.BladeLift.clear then
+		CrawlerDozer.BladeLift.clear()
+	end
+end
+
 local function onTick()
 	if onDedicatedServer() then
 		return
@@ -376,6 +393,10 @@ local function onTick()
 		local id = CrawlerDozer.vehicleId(vehicle)
 		seen[id] = true
 		updateDozer(vehicle, dt)
+		local pose = poseById[id]
+		if pose then
+			tickBladeLift(vehicle, pose, player)
+		end
 	end
 	for id, pose in pairs(poseById) do
 		if not seen[id] then

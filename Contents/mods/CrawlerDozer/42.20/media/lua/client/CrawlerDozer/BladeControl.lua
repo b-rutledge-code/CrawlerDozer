@@ -58,11 +58,24 @@ function CrawlerDozer.setBladeHeightFromUI(vehicle, height)
 	applyBlade(vehicle, height)
 end
 
+-- Next cycle pose; Ground→Up when a car is on the blade face.
+local function nextBladeForVehicle(vehicle)
+	local cur = CrawlerDozer.bladeHeight(vehicle)
+	local nextHeight = CrawlerDozer.nextBladeHeight(cur)
+	if cur == CrawlerDozer.BLADE_HEIGHT_GROUND
+		and nextHeight == CrawlerDozer.BLADE_HEIGHT_DIG
+		and CrawlerDozer.findBladeLiftTarget(vehicle)
+	then
+		return CrawlerDozer.BLADE_HEIGHT_UP
+	end
+	return nextHeight
+end
+
 function CrawlerDozer.cycleBladeHeight(vehicle)
 	if not CrawlerDozer.isDozer(vehicle) then
 		return
 	end
-	applyBlade(vehicle, CrawlerDozer.nextBladeHeight(CrawlerDozer.bladeHeight(vehicle)))
+	applyBlade(vehicle, nextBladeForVehicle(vehicle))
 end
 
 local function addBladeInsideSlices(menu, player, vehicle)
@@ -74,7 +87,7 @@ local function addBladeInsideSlices(menu, player, vehicle)
 	if not driving then
 		return
 	end
-	local nextHeight = CrawlerDozer.nextBladeHeight(CrawlerDozer.bladeHeight(vehicle))
+	local nextHeight = nextBladeForVehicle(vehicle)
 	local label = BLADE_RADIAL_LABEL[nextHeight] or "Blade"
 	local iconPath = BLADE_RADIAL_ICON[nextHeight] or BLADE_RADIAL_ICON[CrawlerDozer.BLADE_HEIGHT_GROUND]
 	local icon = getTexture(iconPath)
@@ -87,7 +100,7 @@ local function addBladeInsideSlices(menu, player, vehicle)
 		if not stillDriving then
 			return
 		end
-		CrawlerDozer.setBladeHeightFromUI(live, nextHeight)
+		CrawlerDozer.cycleBladeHeight(live)
 	end)
 end
 

@@ -2,7 +2,7 @@
 
 ## What It Does
 
-Adds a Caterpillar **D4H LGP** forestry OROPS with Cat 54 winch crawler dozer (`Base.CrawlerDozer`) that the player can find in world vehicle zones (or spawn via admin/debug), enter, and drive on B42.20. Slow, high-mass, thirsty (5× fuel), tank-like handling. Dig blade pushes trees, scrapes dirt/small rocks, and (Ground/Dig) smashes allowlisted fences; belts animate with speed; living/corpse plow + under-hull crush + left-cab dwell meter; rear winch recovers vehicles, self-recovers to size-4+ trees / ore boulders, rips metal security screens (smash glass first), and rips closed garage doors (bottom-center hook, whole multi-tile door, Disassemble scrap) out to 15 tiles. Custom diesel / track / blade / scrape / winch / tree-push audio.
+Adds a Caterpillar **D4H LGP** forestry OROPS with Cat 54 winch crawler dozer (`Base.CrawlerDozer`) that the player can find in world vehicle zones (or spawn via admin/debug), enter, and drive on B42.20. Slow, high-mass, thirsty (5× fuel), tank-like handling. Dig blade pushes trees, scrapes dirt/small rocks, and (Ground/Dig) smashes allowlisted fences; raising the blade under an unoccupied car tips its near end up; belts animate with speed; living/corpse plow + under-hull crush + left-cab dwell meter; rear winch recovers vehicles, self-recovers to size-4+ trees / ore boulders, rips metal security screens (smash glass first), and rips closed garage doors (bottom-center hook, whole multi-tile door, Disassemble scrap) out to 15 tiles. Custom diesel / track / blade / scrape / winch / tree-push audio.
 
 ## Build Support
 
@@ -23,6 +23,7 @@ Adds a Caterpillar **D4H LGP** forestry OROPS with Cat 54 winch crawler dozer (`
 - **Textures:** `media/textures/Vehicles/vehicle_crawlerdozer_{shell,mask,lights,wheel}.png`
 - **Track driver:** `media/lua/client/CrawlerDozer/TrackAnim.lua` (per-side bands from `trackRatesKmh`)
 - **Blade hinge:** `media/lua/client/CrawlerDozer/BladeAnim.lua` + `BladeControl.lua` — Up/Ground/Dig via keybind / dashboard / `V` radial; DumpTruckBed sticky pool (`Blade01`–`Blade32` claimed at first seen; `PoseUp`/`Default`/`PoseDig` rest overflow); mesh `vehicle_CrawlerDozer_Blade.fbx`
+- **Blade vehicle lift:** `media/lua/client/CrawlerDozer/BladeLift.lua` + `media/lua/server/CrawlerDozer/BladeLiftServer.lua` — tip-rising pitch couple from `BladeAnim.updateDozer` (`applyImpulseGeneric` up at rising tip / down behind car; Ground→Up while contacted; MP `bladeLiftGrant` / `bladeLiftRelease`)
 - **Vehicle V radial:** `media/lua/client/CrawlerDozer/VehicleRadial.lua` — shared hot-reload-safe `ISVehicleMenu.showRadialMenu` registry (`blade` then `winch` slice builders)
 - **Dig drag:** `media/lua/client/CrawlerDozer/BladeDrag.lua` + `DozerImpulse.lua` — Dig closed-loop crawl clamp near 1.0 km/h; shared impulse slot with steer assist / winch
 - **Tree push / dirt scrape / blade smash:** `media/lua/client/CrawlerDozer/TreeKnocker.lua` + `media/lua/server/CrawlerDozer/TreeKnockerServer.lua` — Dig trunk push→knock; Dig forward scrape on soft earth (`GetDirtGravelSand` dirt/gravel/sand/clay: shovel veg predicate + stumps/grassLike/small rocks → dirt floor); Ground/Dig `smashBlade` for allowlisted fences and street props on the blade ± 1 strip (~200 ms); tip FX in `FallingTreeFx.lua`
