@@ -141,9 +141,11 @@ CrawlerDozer.BLADE_PLOW_STAGGER_MOD = "crawlerDozerPlowStaggerAt"
 CrawlerDozer.BLADE_CORPSE_PLOW_MIN_KMH = 0.2
 -- Blade vehicle lift: Ground face contact → raise tips the car's near end.
 -- Local XZ strip; Z covers chassis front through a sedan half-length past tip.
-CrawlerDozer.BLADE_LIFT_HX = 1.35
+CrawlerDozer.BLADE_LIFT_HX = 1.6
 CrawlerDozer.BLADE_LIFT_Z_MAX = 4.5
-CrawlerDozer.BLADE_LIFT_MAX_KMH = 4.0
+-- Tip-to-center contact when jammed deep into the face (center can sit inside chassis Z).
+CrawlerDozer.BLADE_LIFT_TIP_DIST = 2.4
+CrawlerDozer.BLADE_LIFT_MAX_KMH = 6.0
 -- Tip rise over Ground→Up (meters). Matches ~0.9 m Up pose tip rise.
 CrawlerDozer.BLADE_LIFT_TIP_RISE_M = 0.9
 -- Pitch couple via applyImpulseGeneric (engine *30). Lua strength is mass mul,
@@ -503,8 +505,9 @@ end
 
 local bladeLiftLocal = Vector3f.new()
 local bladeLiftTip = Vector3f.new()
+local bladeLiftFwd = Vector3f.new()
 
--- Unoccupied vehicle center in the blade lift strip (same floor).
+-- Unoccupied vehicle on the blade face (same floor). Tip proximity OR local strip.
 function CrawlerDozer.inBladeLiftZone(dozer, other)
 	if not dozer or not other or other == dozer then
 		return false
@@ -515,13 +518,31 @@ function CrawlerDozer.inBladeLiftZone(dozer, other)
 	if math.floor(dozer:getZ()) ~= math.floor(other:getZ()) then
 		return false
 	end
-	local pos = dozer:getLocalPos(other:getX(), other:getY(), other:getZ(), bladeLiftLocal)
+	local ox, oy = other:getX(), other:getY()
+	local tip = dozer:getAttachmentWorldPos("blade", bladeLiftTip)
+	if tip then
+		local dx, dy = ox - tip:x(), oy - tip:y()
+		local dist = math.sqrt(dx * dx + dy * dy)
+		if dist <= CrawlerDozer.BLADE_LIFT_TIP_DIST then
+			dozer:getForwardVector(bladeLiftFwd)
+			local fx, fy = bladeLiftFwd:x(), bladeLiftFwd:z()
+			local flen = math.sqrt(fx * fx + fy * fy)
+			if flen > 0.001 then
+				fx, fy = fx / flen, fy / flen
+			end
+			-- Ahead of tip or slightly behind (jammed under the face).
+			if dx * fx + dy * fy >= -0.75 then
+				return true
+			end
+		end
+	end
+	local pos = dozer:getLocalPos(ox, oy, other:getZ(), bladeLiftLocal)
 	local lx, lz = pos:x(), pos:z()
 	if math.abs(lx) > CrawlerDozer.BLADE_LIFT_HX then
 		return false
 	end
-	local zRear = CrawlerDozer.bladePlowChassisFront(dozer) - 0.15
-	if lz < zRear or lz > CrawlerDozer.BLADE_LIFT_Z_MAX then
+	-- Allow deep jam: from mid-chassis through past a sedan half-length.
+	if lz < 0.2 or lz > CrawlerDozer.BLADE_LIFT_Z_MAX then
 		return false
 	end
 	return true
@@ -540,15 +561,23 @@ function CrawlerDozer.findBladeLiftTarget(dozer)
 	if not vehicles then
 		return nil
 	end
-	local best, bestLz = nil, nil
+	local tip = dozer:getAttachmentWorldPos("blade", bladeLiftTip)
+	local best, bestDist = nil, nil
 	local it = vehicles:iterator()
 	while it:hasNext() do
 		local other = it:next()
 		if CrawlerDozer.inBladeLiftZone(dozer, other) then
-			local pos = dozer:getLocalPos(other:getX(), other:getY(), other:getZ(), bladeLiftLocal)
-			local lz = pos:z()
-			if not bestLz or lz < bestLz then
-				best, bestLz = other, lz
+			local dist
+			if tip then
+				local dx = other:getX() - tip:x()
+				local dy = other:getY() - tip:y()
+				dist = math.sqrt(dx * dx + dy * dy)
+			else
+				local pos = dozer:getLocalPos(other:getX(), other:getY(), other:getZ(), bladeLiftLocal)
+				dist = pos:z()
+			end
+			if not bestDist or dist < bestDist then
+				best, bestDist = other, dist
 			end
 		end
 	end
