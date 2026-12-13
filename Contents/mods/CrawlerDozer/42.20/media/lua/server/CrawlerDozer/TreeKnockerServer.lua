@@ -283,10 +283,9 @@ function CrawlerDozer.Server.scrapeSquare(sq)
 	if not floor then
 		return
 	end
-	floor:getModData().pouredFloor = CrawlerDozer.DIRT_TYPE
-	if isServer() then
-		floor:transmitModData()
-	end
+	-- Leave pouredFloor unset. Road Builder gravel treats pouredFloor dirt as road and
+	-- skips edge blends / gap fillers against it; scrape dirt should stay blendable terrain.
+	-- Erosion is disabled below; squareAlreadyDirt keys off the dirt sprite alone.
 	sq:disableErosion()
 	sq:RecalcProperties()
 	sq:DirtySlice()

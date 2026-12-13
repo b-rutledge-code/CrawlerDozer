@@ -128,12 +128,9 @@ visibility = vis_map.get(visibility_key, "0")
 
 
 def vdf_escape(s: str) -> str:
+    # Keep real newlines (U+000A). Replacing them with the two chars "\\n"
+    # made steamcmd upload literal backslash-n onto the Workshop page.
     return s.replace("\\", "\\\\").replace('"', '\\"')
-
-
-# Steam VDF strings use literal \n sequences for newlines in changenote/description.
-def vdf_string(s: str) -> str:
-    return vdf_escape(s).replace("\n", "\\n")
 
 
 body = f'''"workshopitem"
@@ -144,8 +141,8 @@ body = f'''"workshopitem"
     "previewfile"     "{vdf_escape(preview)}"
     "visibility"      "{visibility}"
     "title"           "{vdf_escape(title)}"
-    "description"     "{vdf_string(description)}"
-    "changenote"      "{vdf_string(changenote)}"
+    "description"     "{vdf_escape(description)}"
+    "changenote"      "{vdf_escape(changenote)}"
 }}
 '''
 Path(out_path).write_text(body, encoding="utf-8")
