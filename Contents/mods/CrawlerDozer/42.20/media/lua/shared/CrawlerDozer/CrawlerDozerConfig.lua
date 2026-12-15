@@ -4,7 +4,8 @@ CrawlerDozer = CrawlerDozer or {}
 
 CrawlerDozer.SCRIPT = "CrawlerDozer"
 CrawlerDozer.MODULE = "CrawlerDozer"
-CrawlerDozer.BLADE_KEY = "Toggle Dozer Blade"
+CrawlerDozer.BLADE_KEY_RAISE = "Raise Dozer Blade"
+CrawlerDozer.BLADE_KEY_LOWER = "Lower Dozer Blade"
 -- Hinge poses (degrees about X in vehicle script space). Negative tip rises; positive digs below grade.
 CrawlerDozer.BLADE_HEIGHT_UP = "up"
 CrawlerDozer.BLADE_HEIGHT_GROUND = "ground"
@@ -38,10 +39,11 @@ end
 for _, modelId in ipairs(CrawlerDozer.BLADE_POOL_MODELS) do
 	CrawlerDozer.BLADE_ALL_MODELS[#CrawlerDozer.BLADE_ALL_MODELS + 1] = modelId
 end
-CrawlerDozer.BLADE_CYCLE = {
-	CrawlerDozer.BLADE_HEIGHT_UP,
-	CrawlerDozer.BLADE_HEIGHT_GROUND,
+-- Low → high ladder for raise/lower (no wrap).
+CrawlerDozer.BLADE_LADDER = {
 	CrawlerDozer.BLADE_HEIGHT_DIG,
+	CrawlerDozer.BLADE_HEIGHT_GROUND,
+	CrawlerDozer.BLADE_HEIGHT_UP,
 }
 CrawlerDozer.DIRT_SPRITE = "blends_natural_01_64"
 CrawlerDozer.DIRT_TYPE = "dirt"
@@ -142,20 +144,40 @@ CrawlerDozer.BLADE_CORPSE_PLOW_MIN_KMH = 0.2
 -- Blade vehicle lift: Ground face contact → raise tips the car's near end.
 -- Local XZ strip; Z covers chassis front through a sedan half-length past tip.
 CrawlerDozer.BLADE_LIFT_HX = 1.6
-CrawlerDozer.BLADE_LIFT_Z_MAX = 4.5
--- Tip-to-center contact when jammed deep into the face (center can sit inside chassis Z).
-CrawlerDozer.BLADE_LIFT_TIP_DIST = 2.4
-CrawlerDozer.BLADE_LIFT_MAX_KMH = 6.0
+-- Long enough for dump-truck COM when the tip is under the rear overhang.
+CrawlerDozer.BLADE_LIFT_Z_MAX = 7.0
+-- Tip-to-center fallback; long trucks use tip-vs-chassis below.
+CrawlerDozer.BLADE_LIFT_TIP_DIST = 3.5
+-- How far past front/rear bumper the tip still counts as against that vehicle.
+CrawlerDozer.BLADE_LIFT_BUMPER = 1.0
+-- Allow a crawl under the bumper before raise; faster aborts lift/unstick.
+CrawlerDozer.BLADE_LIFT_MAX_KMH = 10.0
 -- Tip rise over Ground→Up (meters). Matches ~0.9 m Up pose tip rise.
 CrawlerDozer.BLADE_LIFT_TIP_RISE_M = 0.9
--- Pitch couple via applyImpulseGeneric (engine *30). Lua strength is mass mul,
--- same units as PUSH_SHUDDER_KICK (0.6) — do not pre-divide by 30.
-CrawlerDozer.BLADE_LIFT_GAIN = 8.0
-CrawlerDozer.BLADE_LIFT_CAP = 0.35
-CrawlerDozer.BLADE_LIFT_DESIRED_UP = 0.45
-CrawlerDozer.BLADE_LIFT_DOWN_FRAC = 0.40
-CrawlerDozer.BLADE_LIFT_DOWN_BACK = 1.2
-CrawlerDozer.BLADE_LIFT_PITCH_ONLY = 0.12
+-- Pitch couple / under-blade jack via applyImpulseGeneric (engine *30).
+-- Lua strength is mass mul, same units as PUSH_SHUDDER_KICK (0.6).
+-- Tip under chassis: pure up jack closed-loop on getUpVectorDot (tires win soft couples).
+-- Face contact only: far-side couple. Rate-limit — every-frame CAP~1 flips sedans.
+CrawlerDozer.BLADE_LIFT_MS = 40
+CrawlerDozer.BLADE_LIFT_GAIN = 12.0
+CrawlerDozer.BLADE_LIFT_CAP = 0.85
+CrawlerDozer.BLADE_LIFT_DESIRED_UP = 0.2
+CrawlerDozer.BLADE_LIFT_DOWN_FRAC = 0.9
+CrawlerDozer.BLADE_LIFT_DOWN_BACK = 2.0
+CrawlerDozer.BLADE_LIFT_PITCH_ONLY = 0.25
+-- Tip world Z ≤ vehicle floor + this counts as under the rocker/chassis.
+CrawlerDozer.BLADE_LIFT_UNDER_Z = 0.7
+-- Under-blade tip: closed-loop couple (not pure up — pure up launches the rear).
+CrawlerDozer.BLADE_LIFT_CAP_UNDER = 1.05
+-- Soft tip — stop around ~22° from upright (cos 22° ≈ 0.927).
+CrawlerDozer.BLADE_LIFT_TIP_DOT_MIN = 0.93
+-- Abort upward punches once rising/falling too fast (stops launch + bounce re-fire).
+CrawlerDozer.BLADE_LIFT_VUP_MAX = 0.35
+CrawlerDozer.BLADE_LIFT_VUP_FALL = -0.06
+-- Horizontal unstick while tip is under/against (Bullet nests the hulls otherwise).
+-- Only while not raising — sep + jack together pops the rear.
+CrawlerDozer.BLADE_LIFT_SEP = 0.22
+CrawlerDozer.BLADE_LIFT_SEP_DOZER = 0.14
 -- Shared proximity scan radius (covers crush nose + cab dwell).
 CrawlerDozer.PROX_SCAN = 4
 -- Shared corpse scan refresh (BladePush / ZombieCrush read live positions between scans).
@@ -448,15 +470,31 @@ function CrawlerDozer.setBladeHeight(vehicle, height)
 	data.bladeDown = nil
 end
 
-function CrawlerDozer.nextBladeHeight(height)
+-- One step up Dig→Ground→Up; nil at Up.
+function CrawlerDozer.raisedBladeHeight(height)
 	local cur = CrawlerDozer.normalizeBladeHeight(height) or CrawlerDozer.BLADE_HEIGHT_UP
-	local cycle = CrawlerDozer.BLADE_CYCLE
-	for i = 1, #cycle do
-		if cycle[i] == cur then
-			return cycle[(i % #cycle) + 1]
+	local ladder = CrawlerDozer.BLADE_LADDER
+	for i = 1, #ladder do
+		if ladder[i] == cur then
+			return ladder[i + 1]
 		end
 	end
-	return CrawlerDozer.BLADE_HEIGHT_GROUND
+	return nil
+end
+
+-- One step down Up→Ground→Dig; nil at Dig.
+function CrawlerDozer.loweredBladeHeight(height)
+	local cur = CrawlerDozer.normalizeBladeHeight(height) or CrawlerDozer.BLADE_HEIGHT_UP
+	local ladder = CrawlerDozer.BLADE_LADDER
+	for i = 1, #ladder do
+		if ladder[i] == cur then
+			if i <= 1 then
+				return nil
+			end
+			return ladder[i - 1]
+		end
+	end
+	return nil
 end
 
 function CrawlerDozer.bladeUp(vehicle)
@@ -506,8 +544,42 @@ end
 local bladeLiftLocal = Vector3f.new()
 local bladeLiftTip = Vector3f.new()
 local bladeLiftFwd = Vector3f.new()
+local bladeLiftOnOther = Vector3f.new()
 
--- Unoccupied vehicle on the blade face (same floor). Tip proximity OR local strip.
+-- Tip against other's chassis or just outside front/rear bumper (long trucks from the rear).
+function CrawlerDozer.tipAgainstVehicle(other, tipX, tipY, tipZ)
+	if not other or tipX == nil then
+		return false
+	end
+	if CrawlerDozer.inCrushFootprint(other, tipX, tipY, tipZ) then
+		return true
+	end
+	local script = other:getScript()
+	if not script or not script.getExtents then
+		return false
+	end
+	local pos = other:getLocalPos(tipX, tipY, tipZ, bladeLiftOnOther)
+	local ext = script:getExtents()
+	local com = script:getCenterOfMassOffset()
+	local bumper = CrawlerDozer.BLADE_LIFT_BUMPER or 1.0
+	local hx = ext:x() / 2 + 0.35
+	local hz = ext:z() / 2
+	local x = pos:x() - com:x()
+	local z = pos:z() - com:z()
+	if math.abs(x) > hx then
+		return false
+	end
+	-- Just outside rear face, or just outside front face.
+	if z >= -hz - bumper and z <= -hz + 0.5 then
+		return true
+	end
+	if z <= hz + bumper and z >= hz - 0.5 then
+		return true
+	end
+	return false
+end
+
+-- Unoccupied vehicle on the blade face (same floor). Tip-vs-chassis OR tip proximity OR strip.
 function CrawlerDozer.inBladeLiftZone(dozer, other)
 	if not dozer or not other or other == dozer then
 		return false
@@ -521,6 +593,10 @@ function CrawlerDozer.inBladeLiftZone(dozer, other)
 	local ox, oy = other:getX(), other:getY()
 	local tip = dozer:getAttachmentWorldPos("blade", bladeLiftTip)
 	if tip then
+		-- Primary: tip under/against this vehicle (sedan side or dump-truck rear).
+		if CrawlerDozer.tipAgainstVehicle(other, tip:x(), tip:y(), tip:z()) then
+			return true
+		end
 		local dx, dy = ox - tip:x(), oy - tip:y()
 		local dist = math.sqrt(dx * dx + dy * dy)
 		if dist <= CrawlerDozer.BLADE_LIFT_TIP_DIST then
@@ -541,7 +617,7 @@ function CrawlerDozer.inBladeLiftZone(dozer, other)
 	if math.abs(lx) > CrawlerDozer.BLADE_LIFT_HX then
 		return false
 	end
-	-- Allow deep jam: from mid-chassis through past a sedan half-length.
+	-- Allow deep jam: mid-chassis through past a long truck half-length.
 	if lz < 0.2 or lz > CrawlerDozer.BLADE_LIFT_Z_MAX then
 		return false
 	end
@@ -1543,18 +1619,10 @@ function CrawlerDozer.findCarryingDozer(player)
 		return nil
 	end
 	local pid = CrawlerDozer.playerWinchId(player)
-	local cell = player:getCell()
-	if not cell then
-		return nil
-	end
-	local vehicles = cell:getVehicles()
-	if not vehicles then
-		return nil
-	end
-	local it = vehicles:iterator()
-	while it:hasNext() do
-		local vehicle = it:next()
-		if CrawlerDozer.isDozer(vehicle) and CrawlerDozer.winchState(vehicle) == CrawlerDozer.WINCH_STATE_CARRYING then
+	local dozers = CrawlerDozer.getCellDozers(player:getCell())
+	for i = 1, #dozers do
+		local vehicle = dozers[i]
+		if CrawlerDozer.winchState(vehicle) == CrawlerDozer.WINCH_STATE_CARRYING then
 			local w = CrawlerDozer.winchMod(vehicle)
 			if w and w.carrierId == pid then
 				return vehicle
@@ -1573,17 +1641,10 @@ function CrawlerDozer.findHookedDozerForTarget(target)
 	if target.getCell then
 		cell = target:getCell() or cell
 	end
-	if not cell then
-		return nil
-	end
-	local vehicles = cell:getVehicles()
-	if not vehicles then
-		return nil
-	end
-	local it = vehicles:iterator()
-	while it:hasNext() do
-		local vehicle = it:next()
-		if CrawlerDozer.isDozer(vehicle) and CrawlerDozer.winchState(vehicle) == CrawlerDozer.WINCH_STATE_HOOKED then
+	local dozers = CrawlerDozer.getCellDozers(cell)
+	for i = 1, #dozers do
+		local vehicle = dozers[i]
+		if CrawlerDozer.winchState(vehicle) == CrawlerDozer.WINCH_STATE_HOOKED then
 			local w = CrawlerDozer.winchMod(vehicle)
 			if w and w.targetVehicleId == tid then
 				return vehicle

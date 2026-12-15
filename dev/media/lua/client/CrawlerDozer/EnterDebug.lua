@@ -607,10 +607,22 @@ local function runToggleBlade(payload)
 	if payload and payload.bladeHeight ~= nil then
 		height = CrawlerDozer.normalizeBladeHeight(payload.bladeHeight)
 	else
-		height = CrawlerDozer.nextBladeHeight(CrawlerDozer.bladeHeight(vehicle))
+		local dir = payload and payload.dir
+		local cur = CrawlerDozer.bladeHeight(vehicle)
+		if dir == "raise" then
+			height = CrawlerDozer.raisedBladeHeight(cur)
+		else
+			-- Default Lower one step (MCP staging / carousel).
+			height = CrawlerDozer.loweredBladeHeight(cur)
+		end
 	end
 	if not height then
-		height = CrawlerDozer.BLADE_HEIGHT_UP
+		return {
+			ok = true,
+			noop = true,
+			bladeHeight = CrawlerDozer.bladeHeight(vehicle),
+			dir = payload and payload.dir or "lower",
+		}
 	end
 	CrawlerDozer.setBladeHeight(vehicle, height)
 	if payload and payload.angle ~= nil and CrawlerDozer.BladeAnim and CrawlerDozer.BladeAnim.setAngle then
@@ -1531,6 +1543,28 @@ local function registerHooks()
 		PzDevMcpHooks.register("CrawlerDozer.purge", runPurge)
 		PzDevMcpHooks.register("CrawlerDozer.dump_errors", runDumpErrors)
 		PzDevMcpHooks.register("CrawlerDozer.toggle_blade", runToggleBlade)
+		PzDevMcpHooks.register("CrawlerDozer.lift_probe", function(_payload)
+			local player = getPlayer()
+			local vehicle = player and player:getVehicle() or nil
+			if not CrawlerDozer.isDozer(vehicle) then
+				vehicle = findDozer(player)
+			end
+			if not CrawlerDozer.BladeLift or not CrawlerDozer.BladeLift.probe then
+				return { ok = false, error = "BladeLift.probe missing" }
+			end
+			return CrawlerDozer.BladeLift.probe(vehicle)
+		end)
+		PzDevMcpHooks.register("CrawlerDozer.lift_force", function(_payload)
+			local player = getPlayer()
+			local vehicle = player and player:getVehicle() or nil
+			if not CrawlerDozer.isDozer(vehicle) then
+				return { ok = false, error = "not_in_dozer" }
+			end
+			if not CrawlerDozer.BladeLift or not CrawlerDozer.BladeLift.forceOnce then
+				return { ok = false, error = "BladeLift.forceOnce missing" }
+			end
+			return CrawlerDozer.BladeLift.forceOnce(vehicle)
+		end)
 		PzDevMcpHooks.register("CrawlerDozer.dress_poster_driver", runDressPosterDriver)
 		PzDevMcpHooks.register("CrawlerDozer.lineup_stage", runLineupStage)
 		PzDevMcpHooks.register("CrawlerDozer.poster_scrape", runPosterScrape)

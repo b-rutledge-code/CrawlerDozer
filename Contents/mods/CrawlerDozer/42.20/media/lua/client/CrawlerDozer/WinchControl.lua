@@ -29,18 +29,90 @@ local alignYawSigns = {}
 local pullingVid = nil
 -- Client-local rip progress while reeling a security screen (seconds).
 local screenRipProgress = {}
--- Short-lived carrying-dozer lookup for OnPlayerUpdate.
+-- Carrying-dozer lookup for OnPlayerUpdate.
+-- Hot cache while carrying; longer empty TTL when no cable activity is known.
 local CARRY_CACHE_MS = 250
+local CARRY_IDLE_MS = 500
 local carryCache = { at = 0, dozer = nil, empty = true }
+-- Cable OnPostRender: skip cell vehicle walks while every winch is stowed.
+-- Idle discovery (remote grabs) at most every CABLE_IDLE_SCAN_MS; local grab/stow
+-- bumps via noteWinchCableActivity / invalidateCarryCache.
+local CABLE_IDLE_SCAN_MS = 500
+local CABLE_PENDING_MS = 750
+local activeCableVids = {}
+local activeCableCount = 0
+local idleCableScanMs = 0
+local cablePendingUntilMs = 0
+
+local function bumpCableScan()
+	idleCableScanMs = 0
+end
+
+local function clearActiveCables()
+	activeCableVids = {}
+	activeCableCount = 0
+end
+
+local function setActiveCable(vid, on)
+	if not vid then
+		return
+	end
+	if on then
+		if not activeCableVids[vid] then
+			activeCableVids[vid] = true
+			activeCableCount = activeCableCount + 1
+		end
+	elseif activeCableVids[vid] then
+		activeCableVids[vid] = nil
+		activeCableCount = activeCableCount - 1
+		if activeCableCount < 0 then
+			activeCableCount = 0
+		end
+	end
+end
+
+local function anyActiveCable()
+	return activeCableCount > 0
+end
+
+local function noteWinchCableActivity(vid, kind)
+	bumpCableScan()
+	if not vid then
+		return
+	end
+	if kind == "grab" or kind == "hook" or kind == "hookAnchor" then
+		setActiveCable(vid, true)
+		-- Keep scanning until modData state catches up (SP complete / MP sync).
+		cablePendingUntilMs = getTimestampMs() + CABLE_PENDING_MS
+	elseif kind == "stow" or kind == "unhookOutside" or kind == "unhookAnchor" or kind == "drop" then
+		setActiveCable(vid, false)
+		cablePendingUntilMs = 0
+	end
+end
 
 local function invalidateCarryCache()
 	carryCache.at = 0
 	carryCache.dozer = nil
 	carryCache.empty = true
+	bumpCableScan()
 end
 
 local function sendAuth(command, args)
 	CrawlerDozer.sendClientAuth(command, args)
+	if not args or not args.vehicle then
+		return
+	end
+	if command == "grabWinch" then
+		noteWinchCableActivity(args.vehicle, "grab")
+	elseif command == "hookWinch" then
+		noteWinchCableActivity(args.vehicle, "hook")
+	elseif command == "hookWinchAnchor" then
+		noteWinchCableActivity(args.vehicle, "hookAnchor")
+	elseif command == "dropWinch" then
+		noteWinchCableActivity(args.vehicle, "drop")
+	elseif command == "unhookWinch" then
+		noteWinchCableActivity(args.vehicle, "unhookOutside")
+	end
 end
 
 local function restoreBrakes(target)
@@ -91,6 +163,7 @@ end
 -- Shared timed action calls these from perform() on the client.
 CrawlerDozer.clearWinchPullState = clearPullState
 CrawlerDozer.invalidateWinchCarryCache = invalidateCarryCache
+CrawlerDozer.noteWinchCableActivity = noteWinchCableActivity
 
 -- Keep light tow brakes while the target is still rolling; restore park once settled.
 local function coastOrClearPull(target)
@@ -702,6 +775,11 @@ local function cachedCarryingDozer(player)
 				return dozer
 			end
 		end
+	end
+	-- No local cable activity: rare idle probe only (save reload / missed note).
+	local known = anyActiveCable() or now < cablePendingUntilMs
+	if not known and carryCache.empty and carryCache.at > 0 and (now - carryCache.at) < CARRY_IDLE_MS then
+		return nil
 	end
 	local dozer = CrawlerDozer.findCarryingDozer(player)
 	carryCache.at = now
@@ -1753,73 +1831,107 @@ local function onPostRender()
 	if not vehicles then
 		return
 	end
-	local allVehicles = {}
+	local now = getTimestampMs()
+	local knownActive = anyActiveCable()
+	-- No cable out: skip the vehicle walk most frames; idle-scan for remote grabs.
+	if not knownActive and now < idleCableScanMs then
+		return
+	end
+
+	local active = nil
 	local it = vehicles:iterator()
 	while it:hasNext() do
-		allVehicles[#allVehicles + 1] = it:next()
-	end
-	for idx = 1, #allVehicles do
-		local vehicle = allVehicles[idx]
+		local vehicle = it:next()
 		if CrawlerDozer.isDozer(vehicle) then
 			local state = CrawlerDozer.winchState(vehicle)
 			if state == CrawlerDozer.WINCH_STATE_CARRYING or state == CrawlerDozer.WINCH_STATE_HOOKED then
-				local fair = CrawlerDozer.winchFairleadWorld(vehicle, fairPos)
-				if fair then
-					local vid = vehicle:getId()
-					if state == CrawlerDozer.WINCH_STATE_CARRYING then
-						local w = CrawlerDozer.winchMod(vehicle)
-						local carrier = player
-						if w and w.carrierId ~= CrawlerDozer.playerWinchId(player) then
-							carrier = nil
-							if getPlayerByOnlineID then
-								carrier = getPlayerByOnlineID(w.carrierId)
-							end
-						end
-						if carrier then
+				active = active or {}
+				active[#active + 1] = { vehicle = vehicle, state = state }
+			end
+		end
+	end
+
+	if not active then
+		if now < cablePendingUntilMs then
+			-- Optimistic grab/hook: state not synced yet; scan again next frame.
+			return
+		end
+		clearActiveCables()
+		idleCableScanMs = now + CABLE_IDLE_SCAN_MS
+		return
+	end
+	clearActiveCables()
+	for i = 1, #active do
+		setActiveCable(active[i].vehicle:getId(), true)
+	end
+	cablePendingUntilMs = 0
+	idleCableScanMs = now + CABLE_IDLE_SCAN_MS
+
+	-- Full cell list only while drawing (vehicle occlusion).
+	local allVehicles = {}
+	it = vehicles:iterator()
+	while it:hasNext() do
+		allVehicles[#allVehicles + 1] = it:next()
+	end
+
+	for idx = 1, #active do
+		local vehicle = active[idx].vehicle
+		local state = active[idx].state
+		local fair = CrawlerDozer.winchFairleadWorld(vehicle, fairPos)
+		if fair then
+			local vid = vehicle:getId()
+			if state == CrawlerDozer.WINCH_STATE_CARRYING then
+				local w = CrawlerDozer.winchMod(vehicle)
+				local carrier = player
+				if w and w.carrierId ~= CrawlerDozer.playerWinchId(player) then
+					carrier = nil
+					if getPlayerByOnlineID then
+						carrier = getPlayerByOnlineID(w.carrierId)
+					end
+				end
+				if carrier then
+					local path, dist, usedSide = CrawlerDozer.winchCablePath(
+						vehicle,
+						fair,
+						carrier:getX(),
+						carrier:getY(),
+						carrier:getZ() + CrawlerDozer.WINCH_CARRY_Z_OFFSET,
+						wrapSides[vid]
+					)
+					wrapSides[vid] = usedSide
+					drawCablePath(vehicle, path, dist, allVehicles, nil, nil, nil, nil)
+				end
+			else
+				local w = CrawlerDozer.winchMod(vehicle)
+				if w and w.targetAnchor then
+					local loaded, kind, obj, tx, ty, tz = CrawlerDozer.winchAnchor(w)
+					if loaded and obj and tx then
+						local path, dist, usedSide = CrawlerDozer.winchCablePath(
+							vehicle,
+							fair,
+							tx,
+							ty,
+							tz,
+							wrapSides[vid]
+						)
+						wrapSides[vid] = usedSide
+						drawCablePath(vehicle, path, dist, allVehicles, kind, tx, ty, tz)
+					end
+				else
+					local target = w and w.targetVehicleId and getVehicleById(w.targetVehicleId)
+					if target and w.targetAttachment then
+						local hitch = target:getAttachmentWorldPos(w.targetAttachment, hitchPos)
+						if hitch then
 							local path, dist, usedSide = CrawlerDozer.winchCablePath(
 								vehicle,
 								fair,
-								carrier:getX(),
-								carrier:getY(),
-								carrier:getZ() + CrawlerDozer.WINCH_CARRY_Z_OFFSET,
+								hitch:x(),
+								hitch:y(),
+								hitch:z(),
 								wrapSides[vid]
 							)
 							wrapSides[vid] = usedSide
 							drawCablePath(vehicle, path, dist, allVehicles, nil, nil, nil, nil)
-						end
-					else
-						local w = CrawlerDozer.winchMod(vehicle)
-						if w and w.targetAnchor then
-							local loaded, kind, obj, tx, ty, tz = CrawlerDozer.winchAnchor(w)
-							if loaded and obj and tx then
-								local path, dist, usedSide = CrawlerDozer.winchCablePath(
-									vehicle,
-									fair,
-									tx,
-									ty,
-									tz,
-									wrapSides[vid]
-								)
-								wrapSides[vid] = usedSide
-								drawCablePath(vehicle, path, dist, allVehicles, kind, tx, ty, tz)
-							end
-						else
-							local target = w and w.targetVehicleId and getVehicleById(w.targetVehicleId)
-							if target and w.targetAttachment then
-								local hitch = target:getAttachmentWorldPos(w.targetAttachment, hitchPos)
-								if hitch then
-									local path, dist, usedSide = CrawlerDozer.winchCablePath(
-										vehicle,
-										fair,
-										hitch:x(),
-										hitch:y(),
-										hitch:z(),
-										wrapSides[vid]
-									)
-									wrapSides[vid] = usedSide
-									drawCablePath(vehicle, path, dist, allVehicles, nil, nil, nil, nil)
-								end
-							end
 						end
 					end
 				end
@@ -2694,23 +2806,19 @@ local function onTick()
 		return
 	end
 
-	-- Cell-wide world-anchor cleanup (empty seat included).
+	-- World-anchor cleanup (empty seat included). Skip when no known cables / no dozers.
 	local nowCheck = getTimestampMs()
 	if nowCheck - lastAnchorCheckMs >= CrawlerDozer.WINCH_TREE_CHECK_MS then
 		lastAnchorCheckMs = nowCheck
-		local cell = player:getCell()
-		local vehicles = cell and cell:getVehicles() or nil
-		if vehicles then
-			local it = vehicles:iterator()
-			while it:hasNext() do
-				local v = it:next()
-				if CrawlerDozer.isDozer(v) then
-					local ww = CrawlerDozer.winchMod(v)
-					if ww and ww.state == CrawlerDozer.WINCH_STATE_HOOKED and ww.targetAnchor then
-						local loaded, kind, obj = CrawlerDozer.winchAnchor(ww)
-						if loaded and not obj then
-							sendAuth("checkWinchAnchor", { vehicle = v:getId() })
-						end
+		if anyActiveCable() or nowCheck < cablePendingUntilMs then
+			local dozers = CrawlerDozer.getCellDozers(player:getCell())
+			for i = 1, #dozers do
+				local v = dozers[i]
+				local ww = CrawlerDozer.winchMod(v)
+				if ww and ww.state == CrawlerDozer.WINCH_STATE_HOOKED and ww.targetAnchor then
+					local loaded, kind, obj = CrawlerDozer.winchAnchor(ww)
+					if loaded and not obj then
+						sendAuth("checkWinchAnchor", { vehicle = v:getId() })
 					end
 				end
 			end

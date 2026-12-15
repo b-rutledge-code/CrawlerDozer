@@ -5,9 +5,8 @@ Writes PNGs into Contents/mods/CrawlerDozer/42.20/media/ui/crawlerdozer/:
   dashboard.png              580x168  charcoal trapezoid + CAT-yellow edge trim
   gauge_rpm.png              116x106  260-deg round chrome dial (0-4 x1000 RPM)
   gauge_speed.png            116x106  260-deg round chrome dial (0-40 MPH)
-  blade_up.png               52x60    side-profile moldboard + UP
-  blade_ground.png           52x60    side-profile moldboard + GND
-  blade_dig.png              52x60    side-profile moldboard + DIG
+  blade_raise.png            50x28    dash Raise half (top of left-flank well)
+  blade_lower.png            50x28    dash Lower half (bottom of left-flank well)
   winch_rocker_off.png       40x54    metallic rocker (unhooked) + REEL
   winch_rocker_ready.png     40x54    metallic rocker (hooked/ready) + REEL
   winch_rocker_on.png        40x54    illuminated green rocker (reeling) + REEL
@@ -15,9 +14,11 @@ Writes PNGs into Contents/mods/CrawlerDozer/42.20/media/ui/crawlerdozer/:
   cd_winch_hook_off.png      64x64    V-menu toggle: muted steel hook + cable (stow/unhook)
   cd_winch_reel_on.png       64x64    V-menu toggle: winch drum + green wind-in arrow
   cd_winch_reel_off.png      64x64    V-menu toggle: muted winch drum, no arrow (stop)
-  cd_blade_up.png            64x64    V-menu toggle: raised moldboard + up cue
-  cd_blade_ground.png        64x64    V-menu toggle: level moldboard at grade
-  cd_blade_dig.png           64x64    V-menu toggle: tipped moldboard + dig cue
+  cd_blade_up.png            64x64    V-menu (legacy pose): raised moldboard
+  cd_blade_ground.png        64x64    V-menu (legacy pose): level moldboard at grade
+  cd_blade_dig.png           64x64    V-menu (legacy pose): tipped moldboard
+  cd_blade_raise.png         64x64    V-menu Raise: ISO tip-up arrow on moldboard
+  cd_blade_lower.png         64x64    V-menu Lower: ISO tip-down arrow on moldboard
 """
 from __future__ import annotations
 
@@ -353,73 +354,55 @@ def build_gauges():
     )
 
 
-def build_blade_tile(kind: str, label: str):
-    """50x60 crisp white side-profile dozer blade + centered pose label."""
-    W, H = 50 * SS, 60 * SS
+def build_blade_action_half(kind: str):
+    """50x28 Raise (top) / Lower (bottom) dash button for the left-flank well."""
+    W, H = 50 * SS, 28 * SS
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
 
     white = (242, 242, 242, 255)
-    dim = (145, 145, 145, 220)
-    stroke = int(2.2 * SS)
+    dim = (160, 160, 160, 255)
 
-    # Ground reference line at y = 32
-    gy = 32 * SS
-    if kind == "dig":
-        # Ground line with a shallow cut notch in front of the digging edge
-        d.line([(5 * SS, gy), (11 * SS, gy), (15 * SS, gy + 4 * SS), (22 * SS, gy + 4 * SS), (25 * SS, gy), (45 * SS, gy)], fill=dim, width=int(1.4 * SS))
+    # Dark well plate
+    d.rounded_rectangle(
+        [1 * SS, 1 * SS, W - 1 * SS, H - 1 * SS],
+        radius=3 * SS,
+        fill=(28, 28, 28, 255),
+        outline=(78, 78, 78, 255),
+        width=SS,
+    )
+
+    cx = W / 2
+    # Chevron: Raise points up, Lower points down
+    if kind == "raise":
+        tip_y = 7 * SS
+        base_y = 15 * SS
+        d.polygon(
+            [(cx, tip_y), (cx - 10 * SS, base_y), (cx + 10 * SS, base_y)],
+            fill=white,
+        )
+        label = "RAISE"
+        label_y = 22 * SS
     else:
-        d.line([(5 * SS, gy), (45 * SS, gy)], fill=dim, width=int(1.4 * SS))
+        tip_y = 16 * SS
+        base_y = 8 * SS
+        d.polygon(
+            [(cx, tip_y), (cx - 10 * SS, base_y), (cx + 10 * SS, base_y)],
+            fill=white,
+        )
+        label = "LOWER"
+        label_y = 22.5 * SS
 
-    if kind == "up":
-        dy = -9.5 * SS
-        pitch = -0.10
-    elif kind == "ground":
-        dy = 0.0
-        pitch = 0.0
-    else:  # dig
-        dy = 4.0 * SS
-        pitch = 0.20
+    f = load_font(int(7.5 * SS), bold=True)
+    draw_centered_text(d, cx, label_y, label, f, dim)
 
-    ox, oy = 16 * SS, gy + dy
-
-    def rot(px, py):
-        c, s = math.cos(pitch), math.sin(pitch)
-        return (ox + px * c - py * s, oy + px * s + py * c)
-
-    # Curved moldboard C-profile facing left
-    blade_curve = [
-        rot(-5 * SS, -16 * SS),
-        rot(-1 * SS, -14 * SS),
-        rot(1 * SS, -8 * SS),
-        rot(0 * SS, -2 * SS),
-        rot(-3 * SS, 0 * SS),
-    ]
-    d.line(blade_curve, fill=white, width=int(3.2 * SS), joint="curve")
-
-    # Push beam + hydraulic lift strut extending right from back of blade
-    beam_back = rot(24 * SS, -5 * SS)
-    beam_low = rot(1 * SS, -3 * SS)
-    beam_hi = rot(1 * SS, -12 * SS)
-    strut_top = rot(19 * SS, -13.5 * SS)
-
-    d.line([beam_low, beam_back], fill=white, width=stroke)
-    d.line([beam_hi, strut_top], fill=white, width=int(1.8 * SS))
-    tr = 2.4 * SS
-    d.ellipse([beam_back[0] - tr, beam_back[1] - tr, beam_back[0] + tr, beam_back[1] + tr], fill=white)
-
-    # Crisp centered pose label in lower band
-    f = load_font(int(10.5 * SS), bold=True)
-    draw_centered_text(d, W / 2, 48.5 * SS, label, f, white)
-
-    out = downsample(img, 50, 60)
+    out = downsample(img, 50, 28)
     out.save(os.path.join(OUT, f"blade_{kind}.png"))
 
 
 def build_blades():
-    build_blade_tile("up", "UP")
-    build_blade_tile("ground", "GND")
-    build_blade_tile("dig", "DIG")
+    build_blade_action_half("raise")
+    build_blade_action_half("lower")
 
 
 def build_winch_rocker(state: str):
@@ -1006,6 +989,95 @@ def build_blade_radial_icons():
     build_blade_radial("up")
     build_blade_radial("ground")
     build_blade_radial("dig")
+    build_blade_action_radial("raise")
+    build_blade_action_radial("lower")
+
+
+def build_blade_action_radial(kind: str):
+    """64x64 ISO-style dozer blade raise/lower: moldboard + tip arrow (not hinge).
+
+    Matches CAT/ISO 7000-1452 (raise) / 1453 (lower) reading: motion cue sits
+    on the cutting edge — arrow above tip for raise, below tip for lower.
+    """
+    W, H = 64 * SS, 64 * SS
+    art = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(art)
+
+    ink = (20, 20, 22, 255)
+    body_main = (232, 178, 28, 255)
+    body_hi = (254, 222, 102, 255)
+    body_sh = (150, 104, 14, 255)
+    steel = (196, 202, 210, 255)
+    grade = (168, 172, 178, 255)
+    cue = (68, 220, 88, 255)
+    cue_hi = (165, 252, 175, 255)
+
+    gy = 36 * SS
+    d.line([(8 * SS, gy), (56 * SS, gy)], fill=ink, width=int(2.6 * SS))
+    d.line([(8 * SS, gy), (56 * SS, gy)], fill=grade, width=int(1.5 * SS))
+
+    # Level moldboard (no pitch rotation) — tip on the left, brief push stubs right.
+    ox, oy = 26 * SS, gy
+
+    blade_spine = _cubic_bezier_samples(
+        (ox - 8 * SS, oy - 16 * SS),
+        (ox - 2 * SS, oy - 14 * SS),
+        (ox + 2 * SS, oy - 6 * SS),
+        (ox - 3 * SS, oy + 1 * SS),
+        steps=48,
+    )
+
+    def blade_radius(t):
+        return (3.6 + 1.1 * math.sin(t * math.pi)) * SS
+
+    _draw_var_stroke(d, blade_spine, lambda t: blade_radius(t) + 1.7 * SS, ink)
+    _draw_var_stroke(d, blade_spine, blade_radius, body_sh)
+    hi_pts = [(x - nx * 0.7 * SS, y - ny * 0.7 * SS, nx, ny, t) for (x, y, nx, ny, t) in blade_spine]
+    _draw_var_stroke(d, hi_pts, lambda t: blade_radius(t) * 0.72, body_main)
+    spec_pts = [(x - nx * 1.2 * SS, y - ny * 1.2 * SS, nx, ny, t) for (x, y, nx, ny, t) in blade_spine]
+    _draw_var_stroke(d, spec_pts, lambda t: blade_radius(t) * 0.28, body_hi)
+
+    # Short mute stubs only — enough to read “blade assembly,” no hinge cue.
+    stub_a = (ox + 2 * SS, oy - 4 * SS)
+    stub_b = (ox + 14 * SS, oy - 5 * SS)
+    d.line([stub_a, stub_b], fill=ink, width=int(3.2 * SS))
+    d.line([stub_a, stub_b], fill=steel, width=int(1.8 * SS))
+
+    # Anchor arrows on the moldboard tip: top of face for raise, cutting edge for lower.
+    top_x, top_y = blade_spine[0][0], blade_spine[0][1]
+    bot_x, bot_y = blade_spine[-1][0], blade_spine[-1][1]
+    for x, y, *_ in blade_spine:
+        if y < top_y:
+            top_x, top_y = x, y
+        if y > bot_y:
+            bot_x, bot_y = x, y
+
+    if kind == "raise":
+        ax, ay = top_x - 1 * SS, top_y - 10 * SS
+        tip = (ax, ay - 7 * SS)
+        left = (ax - 6.5 * SS, ay + 1.2 * SS)
+        right = (ax + 6.5 * SS, ay + 1.2 * SS)
+        d.polygon([tip, left, right], fill=ink)
+        d.polygon(
+            [(ax, ay - 5.2 * SS), (ax - 4.6 * SS, ay), (ax + 4.6 * SS, ay)],
+            fill=cue,
+        )
+        d.line([(ax - 2.4 * SS, ay - 1.0 * SS), (ax + 2.4 * SS, ay - 1.0 * SS)], fill=cue_hi, width=int(1.0 * SS))
+    else:  # lower — arrow under the cutting edge at grade
+        ax, ay = bot_x - 1 * SS, max(bot_y, gy) + 8 * SS
+        tip = (ax, ay + 7 * SS)
+        left = (ax - 6.5 * SS, ay - 1.2 * SS)
+        right = (ax + 6.5 * SS, ay - 1.2 * SS)
+        d.polygon([tip, left, right], fill=ink)
+        d.polygon(
+            [(ax, ay + 5.2 * SS), (ax - 4.6 * SS, ay), (ax + 4.6 * SS, ay)],
+            fill=cue,
+        )
+        d.line([(ax - 2.4 * SS, ay + 1.0 * SS), (ax + 2.4 * SS, ay + 1.0 * SS)], fill=cue_hi, width=int(1.0 * SS))
+
+    out_hi = _apply_pz_sticker_outline(art, outline_px=2.2)
+    out = downsample(out_hi, 64, 64)
+    out.save(os.path.join(OUT, f"cd_blade_{kind}.png"))
 
 
 def build_preview():
@@ -1014,14 +1086,16 @@ def build_preview():
     dash = Image.open(os.path.join(OUT, "cd_hud_panel.png"))
     rpm = Image.open(os.path.join(OUT, "gauge_rpm.png"))
     spd = Image.open(os.path.join(OUT, "gauge_speed.png"))
-    blade = Image.open(os.path.join(OUT, "blade_dig.png"))
+    blade_raise = Image.open(os.path.join(OUT, "blade_raise.png"))
+    blade_lower = Image.open(os.path.join(OUT, "blade_lower.png"))
     rocker = Image.open(os.path.join(OUT, "winch_rocker_off.png"))
 
     ox, oy = 30, 210 - DASH_H
     bg.paste(dash, (ox, oy), dash)
     bg.paste(rpm, (ox + 122, oy + 56), rpm)
     bg.paste(spd, (ox + 342, oy + 56), spd)
-    bg.paste(blade, (ox + 54, oy + 94), blade)
+    bg.paste(blade_raise, (ox + 54, oy + 94), blade_raise)
+    bg.paste(blade_lower, (ox + 54, oy + 94 + 30), blade_lower)
     bg.paste(rocker, (ox + 478, oy + 102), rocker)
 
     # Draw representative needles & placeholders for vanilla icons so composition is 100% clear
@@ -1056,13 +1130,13 @@ def build_preview():
     prev_path = os.path.join(MOD, ".tmp_hud_preview.png")
     bg.save(prev_path)
 
-    # Also build a zoomed state strip for blades + rockers
+    # Also build a zoomed state strip for blade raise/lower + rockers
     strip = Image.new("RGBA", (380, 90), (24, 24, 24, 255))
     x = 12
-    for fn in ("blade_up.png", "blade_ground.png", "blade_dig.png"):
+    for fn in ("blade_raise.png", "blade_lower.png"):
         im = Image.open(os.path.join(OUT, fn))
-        strip.paste(im, (x, 15), im)
-        x += 62
+        strip.paste(im, (x, 28), im)
+        x += 58
     x += 12
     for fn in ("winch_rocker_off.png", "winch_rocker_ready.png", "winch_rocker_on.png"):
         im = Image.open(os.path.join(OUT, fn))
@@ -1088,11 +1162,11 @@ def build_preview():
     radial_path = os.path.join(MOD, ".tmp_winch_radial_preview.png")
     rstrip.resize((rstrip.width * 2, rstrip.height * 2), Image.Resampling.NEAREST).save(radial_path)
 
-    # Radial V-menu blade icons preview
-    bstrip = Image.new("RGBA", (248, 96), (36, 40, 44, 255))
+    # Radial V-menu blade icons preview (Raise / Lower ISO action stickers)
+    bstrip = Image.new("RGBA", (180, 96), (36, 40, 44, 255))
     bd = ImageDraw.Draw(bstrip)
     bx = 16
-    for fn in ("cd_blade_up.png", "cd_blade_ground.png", "cd_blade_dig.png"):
+    for fn in ("cd_blade_raise.png", "cd_blade_lower.png"):
         bd.ellipse([bx - 4, 12, bx + 68, 84], fill=(18, 20, 22, 230), outline=(72, 76, 82, 255), width=1)
         im = Image.open(os.path.join(OUT, fn))
         bstrip.paste(im, (bx, 16), im)
@@ -1105,6 +1179,9 @@ def build_preview():
 def cleanup_obsolete():
     for fn in (
         "dashboard.png",
+        "blade_up.png",
+        "blade_ground.png",
+        "blade_dig.png",
         "icon_blade_up.png",
         "icon_blade_ground.png",
         "icon_blade_dig.png",

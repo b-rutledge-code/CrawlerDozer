@@ -351,7 +351,7 @@ local function updateDozer(vehicle, dt)
 	syncVisibilityIfNeeded(vehicle, pose, part)
 end
 
--- Tip rising into a car: pitch couple from BladeLift (no separate OnTick).
+-- Blade under/against a car: unstick + tip jack from BladeLift (no separate OnTick).
 local function tickBladeLift(vehicle, pose, localPlayer)
 	if not CrawlerDozer.BladeLift or not CrawlerDozer.BladeLift.tick then
 		return
@@ -359,12 +359,7 @@ local function tickBladeLift(vehicle, pose, localPlayer)
 	if not localPlayer or vehicle:getDriver() ~= localPlayer then
 		return
 	end
-	-- Raise = tip rises = angle decreases toward a lower target.
-	if pose.target < pose.angle then
-		CrawlerDozer.BladeLift.tick(vehicle, pose.angle)
-	elseif CrawlerDozer.BladeLift.clear then
-		CrawlerDozer.BladeLift.clear()
-	end
+	CrawlerDozer.BladeLift.tick(vehicle, pose.angle, pose.target)
 end
 
 local function onTick()

@@ -1,38 +1,47 @@
--- Blade up / ground / dig while driving. Gameplay reads modData.bladeHeight;
--- BladeAnim interpolates the mesh to the matching pose. V radial + keybind +
--- dashboard all funnel through applyBlade.
+-- Blade Dig ↔ Ground ↔ Up while driving. Gameplay reads modData.bladeHeight;
+-- BladeAnim interpolates the mesh to the matching pose. V radial + keys +
+-- dashboard all funnel through applyBlade via raise / lower.
 
 require "CrawlerDozer/CrawlerDozerConfig"
 require "CrawlerDozer/VehicleRadial"
 
 CrawlerDozer = CrawlerDozer or {}
 
-local BLADE_RADIAL_LABEL = {
-	[CrawlerDozer.BLADE_HEIGHT_UP] = "Blade: Up",
-	[CrawlerDozer.BLADE_HEIGHT_GROUND] = "Blade: Ground",
-	[CrawlerDozer.BLADE_HEIGHT_DIG] = "Blade: Dig",
-}
+local BLADE_ICON_RAISE = "media/ui/crawlerdozer/cd_blade_raise.png"
+local BLADE_ICON_LOWER = "media/ui/crawlerdozer/cd_blade_lower.png"
 
-local BLADE_RADIAL_ICON = {
-	[CrawlerDozer.BLADE_HEIGHT_UP] = "media/ui/crawlerdozer/cd_blade_up.png",
-	[CrawlerDozer.BLADE_HEIGHT_GROUND] = "media/ui/crawlerdozer/cd_blade_ground.png",
-	[CrawlerDozer.BLADE_HEIGHT_DIG] = "media/ui/crawlerdozer/cd_blade_dig.png",
-}
-
-local function registerBladeKey()
+local function registerBladeKeys()
 	if not keyBinding then
 		return
 	end
+	local haveRaise = false
+	local haveLower = false
+	local haveHeader = false
 	for i = 1, #keyBinding do
-		if keyBinding[i].value == CrawlerDozer.BLADE_KEY then
-			return
+		local v = keyBinding[i].value
+		if v == CrawlerDozer.BLADE_KEY_RAISE then
+			haveRaise = true
+		elseif v == CrawlerDozer.BLADE_KEY_LOWER then
+			haveLower = true
+		elseif v == "[Crawler Dozer]" then
+			haveHeader = true
 		end
 	end
-	table.insert(keyBinding, { value = "[Crawler Dozer]" })
-	table.insert(keyBinding, { value = CrawlerDozer.BLADE_KEY, key = Keyboard.KEY_LBRACKET })
+	if haveRaise and haveLower then
+		return
+	end
+	if not haveHeader then
+		table.insert(keyBinding, { value = "[Crawler Dozer]" })
+	end
+	if not haveLower then
+		table.insert(keyBinding, { value = CrawlerDozer.BLADE_KEY_LOWER, key = Keyboard.KEY_LBRACKET })
+	end
+	if not haveRaise then
+		table.insert(keyBinding, { value = CrawlerDozer.BLADE_KEY_RAISE, key = Keyboard.KEY_RBRACKET })
+	end
 end
 
-registerBladeKey()
+registerBladeKeys()
 
 local function applyBlade(vehicle, height)
 	local nextHeight = CrawlerDozer.normalizeBladeHeight(height) or CrawlerDozer.BLADE_HEIGHT_UP
@@ -58,49 +67,55 @@ function CrawlerDozer.setBladeHeightFromUI(vehicle, height)
 	applyBlade(vehicle, height)
 end
 
--- Next cycle pose; Ground→Up when a car is on the blade face.
-local function nextBladeForVehicle(vehicle)
-	local cur = CrawlerDozer.bladeHeight(vehicle)
-	local nextHeight = CrawlerDozer.nextBladeHeight(cur)
-	if cur == CrawlerDozer.BLADE_HEIGHT_GROUND
-		and nextHeight == CrawlerDozer.BLADE_HEIGHT_DIG
-		and CrawlerDozer.findBladeLiftTarget(vehicle)
-	then
-		return CrawlerDozer.BLADE_HEIGHT_UP
-	end
-	return nextHeight
-end
-
-function CrawlerDozer.cycleBladeHeight(vehicle)
+function CrawlerDozer.raiseBladeHeight(vehicle)
 	if not CrawlerDozer.isDozer(vehicle) then
 		return
 	end
-	applyBlade(vehicle, nextBladeForVehicle(vehicle))
+	local nextHeight = CrawlerDozer.raisedBladeHeight(CrawlerDozer.bladeHeight(vehicle))
+	if not nextHeight then
+		return
+	end
+	applyBlade(vehicle, nextHeight)
+end
+
+function CrawlerDozer.lowerBladeHeight(vehicle)
+	if not CrawlerDozer.isDozer(vehicle) then
+		return
+	end
+	local nextHeight = CrawlerDozer.loweredBladeHeight(CrawlerDozer.bladeHeight(vehicle))
+	if not nextHeight then
+		return
+	end
+	applyBlade(vehicle, nextHeight)
+end
+
+local function drivingDozer(player, vehicle)
+	if not player or not CrawlerDozer.isDozer(vehicle) then
+		return false
+	end
+	return vehicle:getDriver() == player or (vehicle.isDriver and vehicle:isDriver(player))
 end
 
 local function addBladeInsideSlices(menu, player, vehicle)
-	if not menu or not player or not CrawlerDozer.isDozer(vehicle) then
+	if not menu or not drivingDozer(player, vehicle) then
 		return
 	end
-	-- Prefer getDriver identity (same as keybind); fall back to isDriver for edge seats.
-	local driving = vehicle:getDriver() == player or (vehicle.isDriver and vehicle:isDriver(player))
-	if not driving then
-		return
-	end
-	local nextHeight = nextBladeForVehicle(vehicle)
-	local label = BLADE_RADIAL_LABEL[nextHeight] or "Blade"
-	local iconPath = BLADE_RADIAL_ICON[nextHeight] or BLADE_RADIAL_ICON[CrawlerDozer.BLADE_HEIGHT_GROUND]
-	local icon = getTexture(iconPath)
-	menu:addSlice(label, icon, function()
+	local iconRaise = getTexture(BLADE_ICON_RAISE)
+	local iconLower = getTexture(BLADE_ICON_LOWER)
+	-- Radial lays out first-added toward the bottom of this pair; Raise last so it sits on top.
+	menu:addSlice("Lower", iconLower, function()
 		local live = player:getVehicle()
-		if not CrawlerDozer.isDozer(live) then
+		if not drivingDozer(player, live) then
 			return
 		end
-		local stillDriving = live:getDriver() == player or (live.isDriver and live:isDriver(player))
-		if not stillDriving then
+		CrawlerDozer.lowerBladeHeight(live)
+	end)
+	menu:addSlice("Raise", iconRaise, function()
+		local live = player:getVehicle()
+		if not drivingDozer(player, live) then
 			return
 		end
-		CrawlerDozer.cycleBladeHeight(live)
+		CrawlerDozer.raiseBladeHeight(live)
 	end)
 end
 
@@ -108,22 +123,45 @@ CrawlerDozer.registerRadialMenu("blade", {
 	inside = addBladeInsideSlices,
 })
 
--- Remove before redefine so reload_lua_file does not stack handlers.
-Events.OnKeyPressed.Remove(CrawlerDozer.onBladeKeyPressed)
-
-function CrawlerDozer.onBladeKeyPressed(key)
-	if not getCore():isKey(CrawlerDozer.BLADE_KEY, key) then
-		return
-	end
+local function bladeKeyVehicle()
 	local player = getPlayer()
 	if not player then
-		return
+		return nil
 	end
 	local vehicle = player:getVehicle()
 	if not CrawlerDozer.isDozer(vehicle) or vehicle:getDriver() ~= player then
-		return
+		return nil
 	end
-	CrawlerDozer.cycleBladeHeight(vehicle)
+	return vehicle
 end
 
-Events.OnKeyPressed.Add(CrawlerDozer.onBladeKeyPressed)
+-- Remove before redefine so reload_lua_file does not stack handlers.
+Events.OnKeyPressed.Remove(CrawlerDozer.onBladeKeyPressed)
+Events.OnKeyPressed.Remove(CrawlerDozer.onBladeRaiseKeyPressed)
+Events.OnKeyPressed.Remove(CrawlerDozer.onBladeLowerKeyPressed)
+
+function CrawlerDozer.onBladeRaiseKeyPressed(key)
+	if not getCore():isKey(CrawlerDozer.BLADE_KEY_RAISE, key) then
+		return
+	end
+	local vehicle = bladeKeyVehicle()
+	if vehicle then
+		CrawlerDozer.raiseBladeHeight(vehicle)
+	end
+end
+
+function CrawlerDozer.onBladeLowerKeyPressed(key)
+	if not getCore():isKey(CrawlerDozer.BLADE_KEY_LOWER, key) then
+		return
+	end
+	local vehicle = bladeKeyVehicle()
+	if vehicle then
+		CrawlerDozer.lowerBladeHeight(vehicle)
+	end
+end
+
+-- Legacy name cleared so old stacked handlers drop on reload.
+CrawlerDozer.onBladeKeyPressed = nil
+
+Events.OnKeyPressed.Add(CrawlerDozer.onBladeRaiseKeyPressed)
+Events.OnKeyPressed.Add(CrawlerDozer.onBladeLowerKeyPressed)

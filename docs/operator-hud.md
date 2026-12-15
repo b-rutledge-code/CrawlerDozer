@@ -11,7 +11,7 @@ Flush-bottom trapezoidal matte housing (`media/ui/crawlerdozer/dashboard.png`, ~
 - **Right dial:** MPH crawl speed (`0`–`40`), needle from `abs(getCurrentSpeedKmHour()) / 40` (top crawl sits just under 30)
 - **Top-left well:** Engine + Battery
 - **Top-right well:** Headlights + `Icon_Radio_Speaker`
-- **Left flank:** gear letter + clickable blade well (`UP` / `GND` / `DIG`)
+- **Left flank:** gear letter + stacked Raise / Lower blade buttons (`blade_raise.png` / `blade_lower.png`, ~50×28 each)
 - **Right flank:** ignition cylinder + always-visible winch REEL rocker (reel/stop when hooked; dim until hooked)
 
 ## Build

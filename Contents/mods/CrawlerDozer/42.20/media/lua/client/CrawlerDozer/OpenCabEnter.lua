@@ -70,7 +70,10 @@ local function syncDriverDepthZ(vehicle)
 	driver:setZ(zFix)
 end
 
-local _clampTick = 0
+-- Abandoned-dozer door silence (range-based ajar chime). Dozer list only; idle when none.
+local CELL_DOOR_CLAMP_MS = 2000
+local nextCellDoorClampMs = 0
+
 local function clampOpenCabDoors()
 	local player = getPlayer()
 	local vehicle = player and player:getVehicle() or nil
@@ -78,29 +81,16 @@ local function clampOpenCabDoors()
 		CrawlerDozer.ensureDoorsClosed(vehicle)
 		syncDriverDepthZ(vehicle)
 	end
-	-- Every ~2s, also silence abandoned dozers in the cell (door-ajar chime is range-based).
-	_clampTick = _clampTick + 1
-	if _clampTick % 120 ~= 0 then
+	local now = getTimestampMs()
+	if now < nextCellDoorClampMs then
 		return
 	end
-	local cell = getCell()
-	local vehicles = cell and cell:getVehicles()
-	if not vehicles then
-		return
-	end
-	local function consider(veh)
+	nextCellDoorClampMs = now + CELL_DOOR_CLAMP_MS
+	local dozers = CrawlerDozer.getCellDozers(getCell())
+	for i = 1, #dozers do
+		local veh = dozers[i]
 		if veh and veh ~= vehicle then
 			CrawlerDozer.ensureDoorsClosed(veh)
-		end
-	end
-	if vehicles.iterator then
-		local it = vehicles:iterator()
-		while it:hasNext() do
-			consider(it:next())
-		end
-	elseif vehicles.size and vehicles.get then
-		for i = 0, vehicles:size() - 1 do
-			consider(vehicles:get(i))
 		end
 	end
 end

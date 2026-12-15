@@ -7,12 +7,6 @@ require "CrawlerDozer/CrawlerDozerConfig"
 
 CrawlerDozer = CrawlerDozer or {}
 
-local BLADE_LABEL = {
-	[CrawlerDozer.BLADE_HEIGHT_UP] = "UP",
-	[CrawlerDozer.BLADE_HEIGHT_GROUND] = "GND",
-	[CrawlerDozer.BLADE_HEIGHT_DIG] = "DIG",
-}
-
 local RPM_FACE_MAX = 7000
 local MPH_FACE_MAX = 40
 local GAUGE_MIN_DEG = 140
@@ -96,16 +90,22 @@ function CrawlerDozerOperatorDashboard:createChildren()
 	self.radioTex.target = self
 	self:addChild(self.radioTex)
 
-	-- Left-wing blade tile (well 52..106, 92..156): clickable 50x60 art with pose label baked in.
-	self.bladeTex = ISImage:new(54, 94, self.iconBladeGround:getWidthOrig(), self.iconBladeGround:getHeightOrig(), self.iconBladeGround)
-	self.bladeTex:initialise()
-	self.bladeTex:instantiate()
-	self.bladeTex.onclick = CrawlerDozerOperatorDashboard.onClickBlade
-	self.bladeTex.mouseovertext = "Blade: GND (click to cycle)"
-	self.bladeTex.target = self
-	self.bladeTex.backgroundColor = { r = 1, g = 1, b = 1, a = 1 }
-	self:addChild(self.bladeTex)
-	self.bladePose = "GND"
+	-- Left-wing blade Raise/Lower (well 52..106, 92..156): stacked 50x28 halves.
+	self.bladeRaiseTex = ISImage:new(54, 94, self.iconBladeRaise:getWidthOrig(), self.iconBladeRaise:getHeightOrig(), self.iconBladeRaise)
+	self.bladeRaiseTex:initialise()
+	self.bladeRaiseTex:instantiate()
+	self.bladeRaiseTex.onclick = CrawlerDozerOperatorDashboard.onClickBladeRaise
+	self.bladeRaiseTex.target = self
+	self.bladeRaiseTex.backgroundColor = { r = 1, g = 1, b = 1, a = 1 }
+	self:addChild(self.bladeRaiseTex)
+
+	self.bladeLowerTex = ISImage:new(54, 124, self.iconBladeLower:getWidthOrig(), self.iconBladeLower:getHeightOrig(), self.iconBladeLower)
+	self.bladeLowerTex:initialise()
+	self.bladeLowerTex:instantiate()
+	self.bladeLowerTex.onclick = CrawlerDozerOperatorDashboard.onClickBladeLower
+	self.bladeLowerTex.target = self
+	self.bladeLowerTex.backgroundColor = { r = 1, g = 1, b = 1, a = 1 }
+	self:addChild(self.bladeLowerTex)
 
 	-- Right-wing ignition centered at (498, 74)
 	local igW = self.iconIgnition:getWidthOrig()
@@ -386,23 +386,27 @@ function CrawlerDozerOperatorDashboard:prerender()
 		end
 	end
 
-	-- Blade tile (UP / GND / DIG)
-	local height = CrawlerDozer.bladeHeight(self.vehicle)
-	self.bladePose = BLADE_LABEL[height] or "GND"
-	if self.bladeTex then
-		if height == CrawlerDozer.BLADE_HEIGHT_UP then
-			self.bladeTex.texture = self.iconBladeUp
-		elseif height == CrawlerDozer.BLADE_HEIGHT_DIG then
-			self.bladeTex.texture = self.iconBladeDig
-		else
-			self.bladeTex.texture = self.iconBladeGround
+	-- Blade Raise / Lower: highlight only the side that is sweeping.
+	local idleBg = { r = 1, g = 1, b = 1, a = 1 }
+	local activeBg = { r = 1.0, g = 0.85, b = 0.25, a = 1.0 }
+	local raising = false
+	local lowering = false
+	if CrawlerDozer.BladeAnim and CrawlerDozer.BladeAnim.isMoving and CrawlerDozer.BladeAnim.isMoving(self.vehicle) then
+		local ang = CrawlerDozer.BladeAnim.getAngle(self.vehicle)
+		local target = CrawlerDozer.bladeAngleForHeight(CrawlerDozer.bladeHeight(self.vehicle))
+		if ang and target then
+			-- Raise = tip rises = angle decreases toward target.
+			raising = ang > target + 0.25
+			lowering = ang < target - 0.25
 		end
-		self.bladeTex.mouseovertext = "Blade: " .. self.bladePose .. " (click to cycle)"
-		if CrawlerDozer.BladeAnim and CrawlerDozer.BladeAnim.isMoving and CrawlerDozer.BladeAnim.isMoving(self.vehicle) then
-			self.bladeTex.backgroundColor = { r = 1.0, g = 0.85, b = 0.25, a = 1.0 }
-		else
-			self.bladeTex.backgroundColor = { r = 1, g = 1, b = 1, a = 1 }
-		end
+	end
+	if self.bladeRaiseTex then
+		self.bladeRaiseTex.backgroundColor = raising and activeBg or idleBg
+		self.bladeRaiseTex.mouseovertext = nil
+	end
+	if self.bladeLowerTex then
+		self.bladeLowerTex.backgroundColor = lowering and activeBg or idleBg
+		self.bladeLowerTex.mouseovertext = nil
 	end
 
 	-- Winch rocker always visible at full opacity inside right wing
@@ -464,9 +468,13 @@ function CrawlerDozerOperatorDashboard:onResolutionChange()
 		self.radioTex:setX(428)
 		self.radioTex:setY(25)
 	end
-	if self.bladeTex then
-		self.bladeTex:setX(54)
-		self.bladeTex:setY(94)
+	if self.bladeRaiseTex then
+		self.bladeRaiseTex:setX(54)
+		self.bladeRaiseTex:setY(94)
+	end
+	if self.bladeLowerTex then
+		self.bladeLowerTex:setX(54)
+		self.bladeLowerTex:setY(124)
 	end
 	if self.ignitionTex then
 		self.ignitionTex:setX(498 - self.iconIgnition:getWidthOrig() / 2)
@@ -549,11 +557,18 @@ function CrawlerDozerOperatorDashboard:onClickKeys()
 	end
 end
 
-function CrawlerDozerOperatorDashboard:onClickBlade()
+function CrawlerDozerOperatorDashboard:onClickBladeRaise()
 	if getGameSpeed() == 0 then return end
 	if getGameSpeed() > 1 then setGameSpeed(1) end
 	if not self.vehicle then return end
-	CrawlerDozer.cycleBladeHeight(self.vehicle)
+	CrawlerDozer.raiseBladeHeight(self.vehicle)
+end
+
+function CrawlerDozerOperatorDashboard:onClickBladeLower()
+	if getGameSpeed() == 0 then return end
+	if getGameSpeed() > 1 then setGameSpeed(1) end
+	if not self.vehicle then return end
+	CrawlerDozer.lowerBladeHeight(self.vehicle)
 end
 
 function CrawlerDozerOperatorDashboard:onClickWinch()
@@ -598,9 +613,8 @@ function CrawlerDozerOperatorDashboard:new(playerNum, chr)
 	o.iconIgnitionKey = tex("media/ui/vehicles/ignition_key_off.png")
 	o.iconIgnitionStarted = tex("media/ui/vehicles/ignition_key_on.png")
 	o.iconIgnitionHotwired = tex("media/ui/vehicles/ignition_hotwired.png")
-	o.iconBladeUp = tex("media/ui/crawlerdozer/blade_up.png")
-	o.iconBladeGround = tex("media/ui/crawlerdozer/blade_ground.png")
-	o.iconBladeDig = tex("media/ui/crawlerdozer/blade_dig.png")
+	o.iconBladeRaise = tex("media/ui/crawlerdozer/blade_raise.png")
+	o.iconBladeLower = tex("media/ui/crawlerdozer/blade_lower.png")
 	o.iconWinchOff = tex("media/ui/crawlerdozer/winch_rocker_off.png")
 	o.iconWinchReady = tex("media/ui/crawlerdozer/winch_rocker_ready.png")
 	o.iconWinchOn = tex("media/ui/crawlerdozer/winch_rocker_on.png")

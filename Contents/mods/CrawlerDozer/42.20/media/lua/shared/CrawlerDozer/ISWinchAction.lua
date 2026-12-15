@@ -214,6 +214,9 @@ function ISWinchAction:perform()
 		if CrawlerDozer.invalidateWinchCarryCache then
 			CrawlerDozer.invalidateWinchCarryCache()
 		end
+		if CrawlerDozer.noteWinchCableActivity then
+			CrawlerDozer.noteWinchCableActivity(self.dozerId, self.kind)
+		end
 	end
 	ISBaseTimedAction.perform(self)
 end
@@ -246,6 +249,16 @@ function ISWinchAction:complete()
 		})
 	elseif self.kind == "unhookOutside" or self.kind == "unhookAnchor" then
 		sendWinchAuth(self.character, "unhookWinch", { vehicle = vid })
+	end
+	if CrawlerDozer.noteWinchCableActivity and (
+		self.kind == "grab"
+		or self.kind == "stow"
+		or self.kind == "hook"
+		or self.kind == "hookAnchor"
+		or self.kind == "unhookOutside"
+		or self.kind == "unhookAnchor"
+	) then
+		CrawlerDozer.noteWinchCableActivity(vid, self.kind)
 	end
 	return true
 end
