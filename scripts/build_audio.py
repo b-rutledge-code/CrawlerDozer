@@ -302,6 +302,7 @@ def _jobs() -> list[tuple[str, dict]]:
             dict(
                 src_rel="blade/blade_hydraulic_raise.wav",
                 start_s=0.0,
+                end_s=1.60,
                 target_rms_db=-21.0,
                 fade_in_s=0.02,
                 fade_out_s=0.10,
@@ -311,7 +312,8 @@ def _jobs() -> list[tuple[str, dict]]:
             "crawlerdozer_blade_lower.ogg",
             dict(
                 src_rel="blade/blade_hydraulic_lower.wav",
-                start_s=0.26,
+                start_s=0.0,
+                end_s=1.60,
                 target_rms_db=-21.0,
                 fade_in_s=0.02,
                 fade_out_s=0.12,
