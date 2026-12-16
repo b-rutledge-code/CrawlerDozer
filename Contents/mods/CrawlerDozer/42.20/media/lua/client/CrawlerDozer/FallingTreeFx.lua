@@ -105,15 +105,41 @@ end
 
 local function renderTree(ui, fall, pn, zoom, now)
 	local fallMs = fall.fallMs or CrawlerDozer.FALL_MS_REF
-	local raw = (now - fall.startMs) / fallMs
-	if raw >= 1 then
+	local settleFrac = CrawlerDozer.FALL_SETTLE_FRAC or 0.35
+	local settleMs = fallMs * settleFrac
+	if settleMs < 1 then
+		settleMs = 1
+	end
+	local elapsed = now - fall.startMs
+	if elapsed >= fallMs + settleMs then
 		return false
 	end
-	local t = easeInQuad(raw)
-	local angleRad = fall.tipSign * (PI * 0.5) * t
+
+	local landAngle = PI * 0.5
+	local angleRad
 	local alpha = 1
-	if raw > 0.7 then
-		alpha = 1 - (raw - 0.7) / 0.3
+	if elapsed < fallMs then
+		-- Tip-over: full opacity until the baked ground hit at fallMs.
+		local t = easeInQuad(elapsed / fallMs)
+		angleRad = fall.tipSign * landAngle * t
+	else
+		-- Land: short damp bounce off 90°, then fade (same settle pattern as screen rip).
+		local after = (elapsed - fallMs) / settleMs
+		local bounceAmp = CrawlerDozer.FALL_BOUNCE_RAD or 0.12
+		local bounce = bounceAmp * math.exp(-6 * after) * math.abs(math.sin(after * PI * 3))
+		angleRad = fall.tipSign * (landAngle - bounce)
+		local fadeStart = CrawlerDozer.FALL_FADE_START or 0.25
+		if fadeStart < 0 then
+			fadeStart = 0
+		elseif fadeStart > 0.95 then
+			fadeStart = 0.95
+		end
+		if after >= fadeStart then
+			alpha = 1 - (after - fadeStart) / math.max(0.001, 1 - fadeStart)
+			if alpha < 0 then
+				alpha = 0
+			end
+		end
 	end
 
 	local pivotX = isoToScreenX(pn, fall.x + 0.5, fall.y + 0.5, fall.z)

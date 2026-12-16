@@ -69,6 +69,54 @@ module Base
 		}
 	}
 
+	sound CrawlerDozerSurfaceHard
+	{
+		category = Vehicle,
+		loop = true,
+		clip
+		{
+			file = media/sound/crawlerdozer_surface_hard_loop.ogg,
+			volume = 1.0,
+			distanceMax = 200,
+		}
+	}
+
+	sound CrawlerDozerSurfaceGravel
+	{
+		category = Vehicle,
+		loop = true,
+		clip
+		{
+			file = media/sound/crawlerdozer_surface_gravel_loop.ogg,
+			volume = 1.0,
+			distanceMax = 200,
+		}
+	}
+
+	sound CrawlerDozerSurfaceSoft
+	{
+		category = Vehicle,
+		loop = true,
+		clip
+		{
+			file = media/sound/crawlerdozer_surface_soft_loop.ogg,
+			volume = 1.0,
+			distanceMax = 200,
+		}
+	}
+
+	sound CrawlerDozerSurfaceWet
+	{
+		category = Vehicle,
+		loop = true,
+		clip
+		{
+			file = media/sound/crawlerdozer_surface_wet_loop.ogg,
+			volume = 1.0,
+			distanceMax = 200,
+		}
+	}
+
 	sound CrawlerDozerBladeRaise
 	{
 		category = Vehicle,

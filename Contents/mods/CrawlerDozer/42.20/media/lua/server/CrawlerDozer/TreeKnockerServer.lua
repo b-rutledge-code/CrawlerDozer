@@ -434,9 +434,10 @@ local function smashFenceObject(obj, vehicle)
 end
 
 -- World props smashed by removing the tile (no BrokenFences map).
--- Hydrant: CustomName Standpipe. Picnic: CustomName Picknic Table, or
--- camping CustomName Table + GroupName Picknic. Road sawhorse: CustomName
--- Block + GroupName Road (construction_01_8 / _9).
+-- Hydrant: CustomName Standpipe. Stop sign: CustomName Sign + GroupName Stop
+-- (street_decoration_01_0..3). Picnic: CustomName Picknic Table, or camping
+-- CustomName Table + GroupName Picknic. Road sawhorse: CustomName Block +
+-- GroupName Road (construction_01_8 / _9).
 local function objectProps(obj)
 	if not obj then
 		return nil
@@ -483,8 +484,34 @@ local function isRoadBlockProp(obj)
 	return custom == "Block" and group == "Road"
 end
 
+-- Intact stop signs + HitByCar bent leftovers (DamagedSprite for _0/_1/_2/_3).
+local STOP_SIGN_SPRITES = {
+	street_decoration_01_0 = true,
+	street_decoration_01_1 = true,
+	street_decoration_01_2 = true,
+	street_decoration_01_3 = true,
+	damaged_objects_01_0 = true,
+	damaged_objects_01_2 = true,
+	damaged_objects_01_3 = true,
+}
+
+local function isStopSignProp(obj)
+	local sprite = obj and obj:getSprite()
+	local name = sprite and sprite:getName() or nil
+	if name ~= nil and STOP_SIGN_SPRITES[name] == true then
+		return true
+	end
+	local props = objectProps(obj)
+	if not props then
+		return false
+	end
+	local custom = props:has("CustomName") and props:get("CustomName") or nil
+	local group = props:has("GroupName") and props:get("GroupName") or nil
+	return custom == "Sign" and group == "Stop"
+end
+
 local function isSmashableProp(obj)
-	if isPlasticOutdoorProp(obj) then
+	if isPlasticOutdoorProp(obj) or isStopSignProp(obj) then
 		return true
 	end
 	local props = objectProps(obj)
@@ -520,7 +547,9 @@ local function bladeNearProp(bladeX, bladeY, obj)
 	if not sq then
 		return false
 	end
-	local h = CrawlerDozer.FENCE_CONTACT_HALF
+	-- Stop signs / bent leftovers are thin poles; StopCar stops the hull before the
+	-- tip reaches tile center, so use a wider hit than fence-edge half.
+	local h = isStopSignProp(obj) and 1.5 or CrawlerDozer.FENCE_CONTACT_HALF
 	local dx = bladeX - (sq:getX() + 0.5)
 	local dy = bladeY - (sq:getY() + 0.5)
 	return (dx * dx + dy * dy) <= (h * h)

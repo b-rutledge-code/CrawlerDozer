@@ -58,6 +58,11 @@ CrawlerDozer.PUSH_MS_MIN = 1000
 CrawlerDozer.FALL_MS_REF = 1200
 CrawlerDozer.FALL_MS_MIN = 700
 CrawlerDozer.FALL_MS_PER_SIZE_STEP = 186
+-- After tip hits ground at fallMs: bounce + fade as a fraction of fallMs.
+-- Sound pitch and loot stay on fallMs (impact); settle is visual only.
+CrawlerDozer.FALL_SETTLE_FRAC = 0.35
+CrawlerDozer.FALL_BOUNCE_RAD = 0.12
+CrawlerDozer.FALL_FADE_START = 0.25
 -- applyImpulseFromHitPlant mul. Velocity * this * mass, opposed, once per tick
 -- while the push is held so crawl speed bleeds and the gas has to stay down.
 CrawlerDozer.PUSH_IMPULSE = 0.03
@@ -328,8 +333,40 @@ CrawlerDozer.SOUND_TRACK_STOP_KMH = 0.25
 CrawlerDozer.SOUND_TRACK_PITCH_MIN = 0.82
 CrawlerDozer.SOUND_TRACK_PITCH_MAX = 1.18
 CrawlerDozer.SOUND_TRACK_VOL_MIN = 0.45
-CrawlerDozer.SOUND_TRACK_VOL_MAX = 1.0
+CrawlerDozer.SOUND_TRACK_VOL_MAX = 0.90
 CrawlerDozer.SOUND_TRACK_VOL_FULL_KMH = 3.5
+-- Surface grit under the track rumble (vanilla VehicleRoadMaterial → 4 buckets).
+CrawlerDozer.SOUND_SURFACE_HARD = "CrawlerDozerSurfaceHard"
+CrawlerDozer.SOUND_SURFACE_GRAVEL = "CrawlerDozerSurfaceGravel"
+CrawlerDozer.SOUND_SURFACE_SOFT = "CrawlerDozerSurfaceSoft"
+CrawlerDozer.SOUND_SURFACE_WET = "CrawlerDozerSurfaceWet"
+CrawlerDozer.SOUND_SURFACE_VOL = 0.80
+-- Per-bucket mul on top of SOUND_SURFACE_VOL (wet HF sits out front; duck in Lua).
+CrawlerDozer.SOUND_SURFACE_BUCKET_VOL = {
+	hard = 1.0,
+	gravel = 0.30,
+	soft = 0.30,
+	wet = 0.30,
+}
+CrawlerDozer.SOUND_SURFACE_HOLD_MS = 200
+CrawlerDozer.SOUND_SURFACE_BUCKET = {
+	Concrete = "hard",
+	Wood = "hard",
+	Railroad = "hard",
+	Carpet = "hard",
+	Gravel = "gravel",
+	Dirt = "soft",
+	Sand = "soft",
+	Grass = "soft",
+	Puddle = "wet",
+	Snow = "wet",
+}
+CrawlerDozer.SOUND_SURFACE_BY_BUCKET = {
+	hard = CrawlerDozer.SOUND_SURFACE_HARD,
+	gravel = CrawlerDozer.SOUND_SURFACE_GRAVEL,
+	soft = CrawlerDozer.SOUND_SURFACE_SOFT,
+	wet = CrawlerDozer.SOUND_SURFACE_WET,
+}
 CrawlerDozer.SOUND_SCRAPE_VOL = 0.75
 CrawlerDozer.SOUND_WINCH_VOL = 0.80
 CrawlerDozer.SOUND_BLADE_VOL = 0.90
@@ -337,6 +374,102 @@ CrawlerDozer.SOUND_BLADE_VOL = 0.90
 CrawlerDozer.SOUND_TREE_SHAKE_MS = 2200
 CrawlerDozer.SOUND_TREE_CREAK_MS = 1500
 CrawlerDozer.SOUND_WOOD_SNAP_FRAC = 0.75
+
+local function soundStartsWith(s, prefix)
+	return type(s) == "string" and string.sub(s, 1, #prefix) == prefix
+end
+
+local function soundEndsWith(s, suffix)
+	return type(s) == "string" and #s >= #suffix and string.sub(s, -#suffix) == suffix
+end
+
+-- Floor material matching vanilla ParameterVehicleRoadMaterial (sprite / snow / puddle).
+function CrawlerDozer.roadMaterial(vehicle)
+	if not vehicle then
+		return "Concrete"
+	end
+	local square = vehicle:getCurrentSquare()
+	if not square then
+		return "Concrete"
+	end
+	local cell = square:getCell()
+	if cell and cell.gridSquareIsSnow and cell:gridSquareIsSnow(square:getX(), square:getY(), square:getZ()) then
+		return "Snow"
+	end
+
+	local floor = nil
+	local objects = square:getObjects()
+	if objects then
+		for i = 0, objects:size() - 1 do
+			local obj = objects:get(i)
+			local sprite = obj and obj:getSprite()
+			if sprite then
+				local props = sprite:getProperties()
+				if not floor and props and props:has(IsoFlagType.solidfloor) then
+					floor = obj
+				end
+				local name = sprite:getName()
+				if name and (soundStartsWith(name, "industry_railroad_") or string.find(name, "industry_railroad_", 1, true)) then
+					return "Railroad"
+				end
+			end
+		end
+	end
+
+	if floor and floor:getSprite() and floor:getSprite():getName() then
+		local floorName = floor:getSprite():getName()
+		if soundEndsWith(floorName, "blends_natural_01_5")
+			or soundEndsWith(floorName, "blends_natural_01_6")
+			or soundEndsWith(floorName, "blends_natural_01_7")
+			or soundEndsWith(floorName, "blends_natural_01_0")
+		then
+			return "Sand"
+		elseif soundEndsWith(floorName, "blends_natural_01_64")
+			or soundEndsWith(floorName, "blends_natural_01_69")
+			or soundEndsWith(floorName, "blends_natural_01_70")
+			or soundEndsWith(floorName, "blends_natural_01_71")
+		then
+			return "Dirt"
+		elseif soundStartsWith(floorName, "blends_natural_01") or string.find(floorName, "blends_natural_01", 1, true) then
+			return "Grass"
+		elseif soundEndsWith(floorName, "blends_street_01_48")
+			or soundEndsWith(floorName, "blends_street_01_53")
+			or soundEndsWith(floorName, "blends_street_01_54")
+			or soundEndsWith(floorName, "blends_street_01_55")
+		then
+			return "Gravel"
+		elseif soundStartsWith(floorName, "floors_interior_tilesandwood_01_")
+			or string.find(floorName, "floors_interior_tilesandwood_01_", 1, true)
+		then
+			local index = tonumber(string.match(floorName, "floors_interior_tilesandwood_01_(%d+)"))
+			if index and index > 40 and index < 48 then
+				return "Wood"
+			end
+			return "Concrete"
+		elseif soundStartsWith(floorName, "carpentry_02_") or string.find(floorName, "carpentry_02_", 1, true) then
+			return "Wood"
+		elseif string.find(floorName, "interior_carpet_", 1, true) then
+			return "Carpet"
+		else
+			local puddles = square:getPuddlesInGround() or 0
+			if puddles > 0.1 then
+				return "Puddle"
+			end
+			return "Concrete"
+		end
+	end
+
+	return "Concrete"
+end
+
+function CrawlerDozer.surfaceBucket(vehicle)
+	local mat = CrawlerDozer.roadMaterial(vehicle)
+	return CrawlerDozer.SOUND_SURFACE_BUCKET[mat] or "hard"
+end
+
+function CrawlerDozer.surfaceSoundName(bucket)
+	return CrawlerDozer.SOUND_SURFACE_BY_BUCKET[bucket or "hard"] or CrawlerDozer.SOUND_SURFACE_HARD
+end
 
 function CrawlerDozer.isDozer(vehicle)
 	return vehicle and vehicle:getScript() and vehicle:getScript():getName() == CrawlerDozer.SCRIPT

@@ -7,6 +7,7 @@ Contents/mods/CrawlerDozer/42.20/media/sound/*.ogg
 
 from __future__ import annotations
 
+import argparse
 import math
 import sys
 import wave
@@ -20,6 +21,8 @@ AUDIO = ROOT / "audio"
 OUT = ROOT / "Contents" / "mods" / "CrawlerDozer" / "42.20" / "media" / "sound"
 TARGET_RATE = 48000
 PEAK_CEILING = 10 ** (-1.5 / 20.0)  # -1.5 dBFS
+# Soft master crest ~40 dB; keep under this so -26 RMS + -1.5 peak ceiling can stick.
+SOFT_MAX_CREST_DB = 20.0
 
 
 def db(x: float) -> float:
@@ -120,6 +123,46 @@ def eq_track_clatter(samples: np.ndarray, rate: int) -> np.ndarray:
     return np.fft.irfft(spec * gain, n=len(samples))
 
 
+def crest_control(samples: np.ndarray, max_crest_db: float = SOFT_MAX_CREST_DB) -> np.ndarray:
+    """Soft-knee peak tame so RMS normalize can hit target without peak-ceiling wipe."""
+    rms = math.sqrt(float(np.mean(samples * samples)))
+    if rms < 1e-9:
+        return samples
+    limit = rms * (10.0 ** (max_crest_db / 20.0))
+    thr = limit * 0.55
+    abs_x = np.abs(samples)
+    out = samples.copy()
+    mask = abs_x > thr
+    if not np.any(mask):
+        return out
+    excess = abs_x[mask] - thr
+    span = max(limit - thr, 1e-12)
+    shaped = thr + span * np.tanh(excess / span)
+    out[mask] = np.sign(samples[mask]) * shaped
+    return out
+
+
+def crest_control_soft(samples: np.ndarray, rate: int) -> np.ndarray:
+    """Soft surface: tame sparse dirt spikes before -26 RMS normalize."""
+    _ = rate
+    return crest_control(samples, SOFT_MAX_CREST_DB)
+
+
+def eq_surface_hard(samples: np.ndarray, rate: int) -> np.ndarray:
+    """High-pass rumble that fights track bed; lift grit/presence for asphalt read."""
+    spec = np.fft.rfft(samples)
+    freqs = np.fft.rfftfreq(len(samples), 1.0 / rate)
+    # Cut 80-250 Hz thump; keep mid grit; gentle air.
+    hp = 1.0 / np.sqrt(1.0 + (220.0 / np.maximum(freqs, 1.0)) ** 4)
+    lp = 1.0 / np.sqrt(1.0 + (freqs / 9000.0) ** 4)
+    log_f = np.log2(np.maximum(freqs, 1.0))
+    dip_db = -8.0 * np.exp(-0.5 * ((log_f - math.log2(140.0)) / 0.55) ** 2)
+    lift_db = 6.0 * np.exp(-0.5 * ((log_f - math.log2(2800.0)) / 0.85) ** 2)
+    gain = hp * lp * (10.0 ** ((dip_db + lift_db) / 20.0))
+    gain[0] = 0.0
+    return np.fft.irfft(spec * gain, n=len(samples))
+
+
 def metrics(samples: np.ndarray) -> tuple[float, float, float]:
     peak = float(np.max(np.abs(samples))) if len(samples) else 0.0
     rms = math.sqrt(float(np.mean(samples * samples))) if len(samples) else 0.0
@@ -172,145 +215,227 @@ def build_one(
     )
 
 
-def main() -> int:
+# out_name -> kwargs for build_one (plus optional src handled inside).
+def _jobs() -> list[tuple[str, dict]]:
+    return [
+        (
+            "crawlerdozer_engine_start.ogg",
+            dict(
+                src_rel="engine/diesel_engine_start.wav",
+                start_s=0.04,
+                end_s=2.65,
+                target_rms_db=-21.0,
+                fade_out_s=0.35,
+            ),
+        ),
+        (
+            "crawlerdozer_engine_loop.ogg",
+            dict(
+                src_rel="engine/diesel_engine_running_loop.wav",
+                start_s=0.25,
+                target_rms_db=-21.0,
+                loop_xfade_s=0.50,
+            ),
+        ),
+        (
+            "crawlerdozer_engine_stop.ogg",
+            dict(
+                src_rel="engine/diesel_engine_stop.wav",
+                start_s=3.15,
+                end_s=5.25,
+                target_rms_db=-21.0,
+                fade_in_s=0.02,
+                fade_out_s=0.15,
+            ),
+        ),
+        (
+            "crawlerdozer_silent.ogg",
+            dict(src_rel=None, silent_s=1.0, target_rms_db=None),
+        ),
+        (
+            "crawlerdozer_track_loop.ogg",
+            dict(
+                src_rel="tracks/track_loop.wav",
+                target_rms_db=-20.0,
+                loop_xfade_s=0.25,
+                transform=eq_track_clatter,
+            ),
+        ),
+        (
+            "crawlerdozer_surface_hard_loop.ogg",
+            dict(
+                src_rel="tracks/surface_hard_loop.wav",
+                target_rms_db=-26.0,
+                loop_xfade_s=0.25,
+                transform=eq_surface_hard,
+            ),
+        ),
+        (
+            "crawlerdozer_surface_gravel_loop.ogg",
+            dict(
+                src_rel="tracks/surface_gravel_loop.wav",
+                target_rms_db=-26.0,
+                loop_xfade_s=0.25,
+            ),
+        ),
+        (
+            "crawlerdozer_surface_soft_loop.ogg",
+            dict(
+                src_rel="tracks/surface_soft_loop.wav",
+                # Soft-only trim: crest-held -26 read hot in-game under SURFACE_VOL.
+                target_rms_db=-29.0,
+                loop_xfade_s=0.25,
+                transform=crest_control_soft,
+            ),
+        ),
+        (
+            "crawlerdozer_surface_wet_loop.ogg",
+            dict(
+                src_rel="tracks/surface_wet_loop.wav",
+                # Wet-only trim: dense HF reads heavy; -29 still hot in-game.
+                target_rms_db=-34.0,
+                loop_xfade_s=0.25,
+            ),
+        ),
+        (
+            "crawlerdozer_blade_raise.ogg",
+            dict(
+                src_rel="blade/blade_hydraulic_raise.wav",
+                start_s=0.0,
+                target_rms_db=-21.0,
+                fade_in_s=0.02,
+                fade_out_s=0.10,
+            ),
+        ),
+        (
+            "crawlerdozer_blade_lower.ogg",
+            dict(
+                src_rel="blade/blade_hydraulic_lower.wav",
+                start_s=0.26,
+                target_rms_db=-21.0,
+                fade_in_s=0.02,
+                fade_out_s=0.12,
+            ),
+        ),
+        (
+            "crawlerdozer_dirt_scrape_loop.ogg",
+            dict(
+                src_rel="blade/dirt_scrape_loop.wav",
+                target_rms_db=-22.0,
+                loop_xfade_s=0.25,
+            ),
+        ),
+        (
+            "crawlerdozer_winch_loop.ogg",
+            dict(
+                src_rel="winch/winch_reel_loop.wav",
+                target_rms_db=-22.0,
+                loop_xfade_s=0.25,
+            ),
+        ),
+        (
+            "crawlerdozer_tree_creak.ogg",
+            dict(
+                src_rel="trees/tree_trunk_creaking.wav",
+                start_s=0.95,
+                end_s=2.55,
+                target_rms_db=-24.0,
+                fade_in_s=0.03,
+                fade_out_s=0.12,
+            ),
+        ),
+        (
+            "crawlerdozer_tree_shake.ogg",
+            dict(
+                src_rel="trees/tree_shaking.wav",
+                start_s=0.35,
+                end_s=4.15,
+                target_rms_db=-22.0,
+                fade_in_s=0.06,
+                fade_out_s=0.25,
+            ),
+        ),
+        (
+            "crawlerdozer_wood_snap_01.ogg",
+            dict(
+                src_rel="trees/wood_snapping_01.wav",
+                start_s=0.12,
+                end_s=1.50,
+                target_rms_db=-27.5,
+                fade_in_s=0.005,
+                fade_out_s=0.08,
+            ),
+        ),
+        (
+            "crawlerdozer_wood_snap_02.ogg",
+            dict(
+                src_rel="trees/wood_snapping_02.wav",
+                start_s=0.22,
+                end_s=1.35,
+                target_rms_db=-28.0,
+                fade_in_s=0.005,
+                fade_out_s=0.08,
+            ),
+        ),
+        (
+            "crawlerdozer_tree_fall_01.ogg",
+            dict(
+                src_rel="trees/tree_falling_and_hit_01.wav",
+                start_s=0.0,
+                end_s=None,
+                target_rms_db=-24.0,
+                fade_in_s=0.02,
+                fade_out_s=0.35,
+            ),
+        ),
+        (
+            "crawlerdozer_tree_fall_02.ogg",
+            dict(
+                src_rel="trees/tree_falling_and_hit_02.wav",
+                start_s=0.0,
+                end_s=None,
+                target_rms_db=-24.0,
+                fade_in_s=0.02,
+                fade_out_s=0.45,
+            ),
+        ),
+    ]
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Build CrawlerDozer media/sound OGGs from audio/ masters.")
+    parser.add_argument(
+        "--only",
+        nargs="+",
+        metavar="NAME",
+        help="Build only these outputs (basename or substring), e.g. soft hard",
+    )
+    args = parser.parse_args(argv)
+
     if not AUDIO.is_dir():
         print(f"missing audio masters: {AUDIO}", file=sys.stderr)
         return 1
     OUT.mkdir(parents=True, exist_ok=True)
 
-    # Engine
-    build_one(
-        "engine/diesel_engine_start.wav",
-        "crawlerdozer_engine_start.ogg",
-        start_s=0.04,
-        end_s=2.65,
-        target_rms_db=-21.0,
-        fade_out_s=0.35,
-    )
-    build_one(
-        "engine/diesel_engine_running_loop.wav",
-        "crawlerdozer_engine_loop.ogg",
-        start_s=0.25,
-        target_rms_db=-21.0,
-        loop_xfade_s=0.50,
-    )
-    build_one(
-        "engine/diesel_engine_stop.wav",
-        "crawlerdozer_engine_stop.ogg",
-        start_s=3.15,
-        end_s=5.25,
-        target_rms_db=-21.0,
-        fade_in_s=0.02,
-        fade_out_s=0.15,
-    )
-    build_one(
-        None,
-        "crawlerdozer_silent.ogg",
-        silent_s=1.0,
-        target_rms_db=None,
-    )
+    jobs = _jobs()
+    if args.only:
+        needles = [n.lower() for n in args.only]
+        selected = []
+        for out_name, kwargs in jobs:
+            key = out_name.lower()
+            if any(n in key for n in needles):
+                selected.append((out_name, kwargs))
+        if not selected:
+            print(f"no jobs matched --only {args.only}", file=sys.stderr)
+            return 1
+        jobs = selected
 
-    # Tracks
-    build_one(
-        "tracks/track_loop.wav",
-        "crawlerdozer_track_loop.ogg",
-        target_rms_db=-20.0,
-        loop_xfade_s=0.25,
-        transform=eq_track_clatter,
-    )
+    for out_name, kwargs in jobs:
+        kw = dict(kwargs)
+        src_rel = kw.pop("src_rel", None)
+        build_one(src_rel, out_name, **kw)
 
-    # Blade
-    build_one(
-        "blade/blade_hydraulic_raise.wav",
-        "crawlerdozer_blade_raise.ogg",
-        start_s=0.32,
-        target_rms_db=-21.0,
-        fade_in_s=0.02,
-        fade_out_s=0.12,
-    )
-    build_one(
-        "blade/blade_hydraulic_lower.wav",
-        "crawlerdozer_blade_lower.ogg",
-        start_s=0.26,
-        target_rms_db=-21.0,
-        fade_in_s=0.02,
-        fade_out_s=0.12,
-    )
-    build_one(
-        "blade/dirt_scrape_loop.wav",
-        "crawlerdozer_dirt_scrape_loop.ogg",
-        target_rms_db=-22.0,
-        loop_xfade_s=0.25,
-    )
-
-    # Winch
-    build_one(
-        "winch/winch_reel_loop.wav",
-        "crawlerdozer_winch_loop.ogg",
-        target_rms_db=-22.0,
-        loop_xfade_s=0.25,
-    )
-
-    # Trees
-    build_one(
-        "trees/tree_trunk_creaking.wav",
-        "crawlerdozer_tree_creak.ogg",
-        start_s=0.95,
-        end_s=2.55,
-        target_rms_db=-24.0,  # +~8 dB from -31.9; keep crest headroom
-        fade_in_s=0.03,
-        fade_out_s=0.12,
-    )
-    build_one(
-        "trees/tree_shaking.wav",
-        "crawlerdozer_tree_shake.ogg",
-        start_s=0.35,
-        end_s=4.15,
-        target_rms_db=-22.0,
-        fade_in_s=0.06,
-        fade_out_s=0.25,
-    )
-    build_one(
-        "trees/wood_snapping_01.wav",
-        "crawlerdozer_wood_snap_01.ogg",
-        start_s=0.12,
-        end_s=1.50,
-        target_rms_db=-27.5,  # preserve punchy transient; slight mono bump
-        fade_in_s=0.005,
-        fade_out_s=0.08,
-    )
-    build_one(
-        "trees/wood_snapping_02.wav",
-        "crawlerdozer_wood_snap_02.ogg",
-        start_s=0.22,
-        end_s=1.35,
-        target_rms_db=-28.0,
-        fade_in_s=0.005,
-        fade_out_s=0.08,
-    )
-    # Tree fall. Masters are already cut so the ground impact sits at 1.2 s
-    # (CrawlerDozer.FALL_MS_REF; live tip-over pitches to fallMsForSize). 01 = VNK, 02 = Hall.
-    # Impact transient sets the level: both clips land on the peak ceiling.
-    build_one(
-        "trees/tree_falling_and_hit_01.wav",
-        "crawlerdozer_tree_fall_01.ogg",
-        start_s=0.0,
-        end_s=None,
-        target_rms_db=-24.0,
-        fade_in_s=0.02,
-        fade_out_s=0.35,
-    )
-    build_one(
-        "trees/tree_falling_and_hit_02.wav",
-        "crawlerdozer_tree_fall_02.ogg",
-        start_s=0.0,
-        end_s=None,
-        target_rms_db=-24.0,
-        fade_in_s=0.02,
-        fade_out_s=0.45,
-    )
-
-    print(f"\nWrote OGGs to {OUT}")
+    print(f"\nWrote {len(jobs)} OGG(s) to {OUT}")
     return 0
 
 

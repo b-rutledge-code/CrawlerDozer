@@ -149,6 +149,8 @@ local function diagnose(player, v)
 			local left, right = CrawlerDozer.trackRatesKmh(v)
 			return { left = left, right = right }
 		end)(),
+		roadMaterial = CrawlerDozer.roadMaterial and CrawlerDozer.roadMaterial(v) or nil,
+		surfaceBucket = CrawlerDozer.surfaceBucket and CrawlerDozer.surfaceBucket(v) or nil,
 		fuelPct = v:getRemainingFuelPercentage(),
 		battery = v:getBatteryCharge(),
 		keysInIgnition = v:isKeysInIgnition(),
@@ -379,6 +381,24 @@ local function runDebug(payload)
 		end
 		started = { keys = v:isKeysInIgnition(), running = v:isEngineRunning() }
 	end
+	local stopped = nil
+	if payload and payload.stopEngine then
+		if v.shutOff then
+			v:shutOff()
+		end
+		stopped = { keys = v:isKeysInIgnition(), running = v:isEngineRunning() }
+	end
+	local soundDiag = nil
+	if payload and payload.soundDiag then
+		local emitter = v.getEmitter and v:getEmitter() or nil
+		local name = CrawlerDozer.SOUND_ENGINE_LOOP
+		soundDiag = {
+			engineRunning = v:isEngineRunning(),
+			hasEmitter = emitter ~= nil,
+			engineLoopPlaying = emitter and emitter.isPlaying and emitter:isPlaying(name) or false,
+			engineLoopName = name,
+		}
+	end
 	local setSteering = nil
 	if payload and payload.setSteering ~= nil and v.setCurrentSteering then
 		local s = tonumber(payload.setSteering) or 0
@@ -434,6 +454,8 @@ local function runDebug(payload)
 	out.trackRotate = trackRotate
 	out.physics = physics
 	out.started = started
+	out.stopped = stopped
+	out.soundDiag = soundDiag
 	out.setSteering = setSteering
 	out.nudged = nudged
 	out.cruise = cruise
