@@ -1,8 +1,9 @@
 -- Custom dozer audio: zoom × Vehicle Engine Volume gain, cell-wide loops, blade hydraulics,
 -- and surface grit under the track rumble (hard/gravel/soft/wet from floor material).
 -- Pitch/volume are quantized and refreshed on a slow timer — PZ logs every setPitch call.
--- Stops always go by sound name (not just handle) so a wiped/orphaned state cannot leave
--- the diesel/track loops running after engine-off (MP open-server report).
+-- Ownership is by local playSoundImpl handle: stop that handle, never drop state without stopping first.
+-- Stops resolve the vehicle via getVehicleById(id) (cached userdata can go stale for listeners).
+-- Handles stay in the table until stop succeeds or the handle is already not playing on a live emitter.
 
 require "CrawlerDozer/CrawlerDozerConfig"
 
@@ -76,103 +77,103 @@ local function ensureState(id)
 	return st
 end
 
+local function handlePlaying(emitter, handle)
+	return handle
+		and handle ~= 0
+		and emitter
+		and emitter.isPlaying
+		and emitter:isPlaying(handle)
+		and true
+		or false
+end
+
 local function stopHandle(vehicle, handle)
 	if not handle or handle == 0 then
-		return
+		return false
 	end
 	local emitter = emitterOf(vehicle)
 	if not emitter then
-		return
+		return false
 	end
-	if emitter.stopOrTriggerSound then
-		emitter:stopOrTriggerSound(handle)
-	elseif emitter.stopSound then
-		emitter:stopSound(handle)
-	end
+	-- Vanilla EngineSound stops with stopSound on a playSoundImpl handle.
+	emitter:stopSound(handle)
+	return not handlePlaying(emitter, handle)
 end
 
 function Sound.stopHandle(vehicle, handle)
 	stopHandle(vehicle, handle)
 end
 
-local function stopByName(emitter, soundName)
-	if not emitter or not soundName or not emitter.stopSoundByName then
-		return
+-- Prefer live net lookup; cached st.vehicle can be stale on listener clients.
+local function resolveVehicle(id, st, hint)
+	if getVehicleById and id ~= nil then
+		local v = getVehicleById(id)
+		if v then
+			if st then
+				st.vehicle = v
+			end
+			return v
+		end
 	end
-	emitter:stopSoundByName(soundName)
-end
-
--- Resolve the script name(s) for a tracked loop key so stop always kills by name
--- even after a lost handle / wiped state (MP open-server stuck diesel).
-local function namesForKey(key)
-	if key == "engine" then
-		return { CrawlerDozer.SOUND_ENGINE_LOOP }
-	elseif key == "track" then
-		return { CrawlerDozer.SOUND_TRACK_LOOP }
-	elseif key == "scrape" then
-		return { CrawlerDozer.SOUND_DIRT_SCRAPE }
-	elseif key == "winch" then
-		return { CrawlerDozer.SOUND_WINCH_LOOP }
-	elseif key == "surface" then
-		return {
-			CrawlerDozer.SOUND_SURFACE_HARD,
-			CrawlerDozer.SOUND_SURFACE_GRAVEL,
-			CrawlerDozer.SOUND_SURFACE_SOFT,
-			CrawlerDozer.SOUND_SURFACE_WET,
-		}
-	elseif key == "blade" then
-		return { CrawlerDozer.SOUND_BLADE_RAISE, CrawlerDozer.SOUND_BLADE_LOWER }
+	if hint then
+		return hint
+	end
+	if st and st.vehicle then
+		return st.vehicle
 	end
 	return nil
 end
 
-local function stopNamed(vehicle, st, key)
-	local emitter = emitterOf(vehicle)
-	if st[key] then
-		stopHandle(vehicle, st[key])
+-- Stop one owned loop by handle. Clears the table slot only after a successful stop
+-- (or the handle is already not playing on a live emitter). Returns true if the slot is clear.
+local function stopKey(st, key, hintVehicle)
+	local handle = st[key]
+	if not handle or handle == 0 then
 		st[key] = nil
+		st[key .. "Vol"] = nil
+		st[key .. "Pitch"] = nil
+		return true
 	end
-	-- Always stop by name — handle-only stop leaves orphans when state was wiped
-	-- or stopOrTriggerSound missed a loop instance.
-	local names = namesForKey(key)
-	if names then
-		for i = 1, #names do
-			stopByName(emitter, names[i])
-		end
-	end
-	st[key .. "Vol"] = nil
-	st[key .. "Pitch"] = nil
-end
-
-local function stopAll(vehicle, st)
-	if not st then
-		return
-	end
-	stopNamed(vehicle, st, "engine")
-	stopNamed(vehicle, st, "track")
-	stopNamed(vehicle, st, "surface")
-	stopNamed(vehicle, st, "scrape")
-	stopNamed(vehicle, st, "winch")
-	stopNamed(vehicle, st, "blade")
-	st.bladeRaise = nil
-	st.surfaceName = nil
-	st.surfaceBucket = nil
-	st.surfacePending = nil
-	st.surfacePendingSince = nil
-end
-
-local function soundPlaying(emitter, soundName, handle)
-	if not emitter then
+	local id = st.id
+	local vehicle = resolveVehicle(id, st, hintVehicle)
+	local emitter = emitterOf(vehicle)
+	if not vehicle or not emitter then
 		return false
 	end
-	-- Prefer name check (DumpTruck pattern); handle as fallback.
-	if soundName and emitter.isPlaying and emitter:isPlaying(soundName) then
+	if not handlePlaying(emitter, handle) then
+		st[key] = nil
+		st[key .. "Vol"] = nil
+		st[key .. "Pitch"] = nil
 		return true
 	end
-	if handle and handle ~= 0 and emitter.isPlaying and emitter:isPlaying(handle) then
+	if not stopHandle(vehicle, handle) then
+		return false
+	end
+	st[key] = nil
+	st[key .. "Vol"] = nil
+	st[key .. "Pitch"] = nil
+	return true
+end
+
+local function stopAll(st, hintVehicle)
+	if not st then
 		return true
 	end
-	return false
+	local ok = true
+	ok = stopKey(st, "engine", hintVehicle) and ok
+	ok = stopKey(st, "track", hintVehicle) and ok
+	ok = stopKey(st, "surface", hintVehicle) and ok
+	ok = stopKey(st, "scrape", hintVehicle) and ok
+	ok = stopKey(st, "winch", hintVehicle) and ok
+	ok = stopKey(st, "blade", hintVehicle) and ok
+	if ok then
+		st.bladeRaise = nil
+		st.surfaceName = nil
+		st.surfaceBucket = nil
+		st.surfacePending = nil
+		st.surfacePendingSince = nil
+	end
+	return ok
 end
 
 local function playNew(vehicle, st, key, soundName, scale, pitch)
@@ -180,9 +181,14 @@ local function playNew(vehicle, st, key, soundName, scale, pitch)
 	if not emitter then
 		return
 	end
-	-- Kill any orphaned instance of this loop before starting another.
-	stopByName(emitter, soundName)
-	local handle = emitter:playSound(soundName)
+	-- Replace: only start another after the previous handle is actually cleared.
+	if st[key] then
+		if not stopKey(st, key, vehicle) then
+			return
+		end
+	end
+	-- Local-only start (vanilla EngineSound). playSound relays in MP and leaves unowned copies.
+	local handle = vehicle:playSoundImpl(soundName, nil)
 	st[key] = handle
 	local gain = quantize(Sound.getGain() * (scale or 1), VOL_STEP)
 	if handle and handle ~= 0 then
@@ -206,13 +212,8 @@ local function ensureLoop(vehicle, st, key, soundName, scale, pitch)
 	if not emitter then
 		return
 	end
-	if not soundPlaying(emitter, soundName, st[key]) then
-		playNew(vehicle, st, key, soundName, scale, pitch)
-		return
-	end
 	local handle = st[key]
-	if not handle or handle == 0 then
-		-- Name is playing but we lost the handle (state wipe / MP desync) — reclaim.
+	if not handlePlaying(emitter, handle) then
 		playNew(vehicle, st, key, soundName, scale, pitch)
 		return
 	end
@@ -260,22 +261,25 @@ function Sound.onBladeMove(vehicle, moving, raising)
 	if not vehicle then
 		return
 	end
-	local st = ensureState(CrawlerDozer.vehicleId(vehicle))
+	local id = CrawlerDozer.vehicleId(vehicle)
+	local st = ensureState(id)
+	st.id = id
+	st.vehicle = vehicle
 	if not moving then
-		stopNamed(vehicle, st, "blade")
+		stopKey(st, "blade", vehicle)
 		st.bladeRaise = nil
 		return
 	end
 	local wantRaise = raising and true or false
 	local name = wantRaise and CrawlerDozer.SOUND_BLADE_RAISE or CrawlerDozer.SOUND_BLADE_LOWER
-	local emitter = emitterOf(vehicle)
-	if st.blade and st.bladeRaise == wantRaise and soundPlaying(emitter, name, st.blade) then
+	if st.bladeRaise == wantRaise and handlePlaying(emitterOf(vehicle), st.blade) then
 		return
 	end
-	stopNamed(vehicle, st, "blade")
-	local handle, gain = Sound.play(vehicle, name, CrawlerDozer.SOUND_BLADE_VOL)
-	st.blade = handle
-	st.bladeVol = gain
+	if not stopKey(st, "blade", vehicle) then
+		return
+	end
+	-- Stored blade loop: same local-only ownership as playNew.
+	playNew(vehicle, st, "blade", name, CrawlerDozer.SOUND_BLADE_VOL, nil)
 	st.bladeRaise = wantRaise
 end
 
@@ -289,7 +293,7 @@ end
 
 local function updateEngine(vehicle, st)
 	if not vehicle:isEngineRunning() then
-		stopNamed(vehicle, st, "engine")
+		stopKey(st, "engine", vehicle)
 		return
 	end
 	local t = engineRpmNorm(vehicle)
@@ -332,20 +336,24 @@ local function updateTracks(vehicle, st)
 	local stopKmh = CrawlerDozer.SOUND_TRACK_STOP_KMH
 	if st.track then
 		if rate < stopKmh then
-			stopNamed(vehicle, st, "track")
-			stopNamed(vehicle, st, "surface")
+			stopKey(st, "track", vehicle)
+			stopKey(st, "surface", vehicle)
+			if not st.track and not st.surface then
+				st.surfaceName = nil
+				st.surfaceBucket = nil
+				st.surfacePending = nil
+				st.surfacePendingSince = nil
+			end
+			return
+		end
+	elseif rate < startKmh then
+		stopKey(st, "surface", vehicle)
+		if not st.surface then
 			st.surfaceName = nil
 			st.surfaceBucket = nil
 			st.surfacePending = nil
 			st.surfacePendingSince = nil
-			return
 		end
-	elseif rate < startKmh then
-		stopNamed(vehicle, st, "surface")
-		st.surfaceName = nil
-		st.surfaceBucket = nil
-		st.surfacePending = nil
-		st.surfacePendingSince = nil
 		return
 	end
 	local maxSpeed = CrawlerDozer.MAX_SPEED_KMH or 7
@@ -360,8 +368,9 @@ local function updateTracks(vehicle, st)
 	local bucket = commitSurfaceBucket(st, CrawlerDozer.surfaceBucket(vehicle), nowMs)
 	local surfaceName = CrawlerDozer.surfaceSoundName(bucket)
 	if st.surfaceName and st.surfaceName ~= surfaceName then
-		stopNamed(vehicle, st, "surface")
-		st.surfaceName = nil
+		if stopKey(st, "surface", vehicle) then
+			st.surfaceName = nil
+		end
 	end
 	local bucketVol = 1.0
 	local bucketVols = CrawlerDozer.SOUND_SURFACE_BUCKET_VOL
@@ -379,7 +388,7 @@ end
 local function updateScrape(vehicle, st)
 	local wanted = scrapeWanted(vehicle)
 	if not wanted then
-		stopNamed(vehicle, st, "scrape")
+		stopKey(st, "scrape", vehicle)
 		return
 	end
 	ensureLoop(vehicle, st, "scrape", CrawlerDozer.SOUND_DIRT_SCRAPE, CrawlerDozer.SOUND_SCRAPE_VOL, nil)
@@ -394,40 +403,29 @@ local function updateWinch(vehicle, st)
 			and w.reeling == true
 	end
 	if not wanted then
-		stopNamed(vehicle, st, "winch")
+		stopKey(st, "winch", vehicle)
 		return
 	end
 	ensureLoop(vehicle, st, "winch", CrawlerDozer.SOUND_WINCH_LOOP, CrawlerDozer.SOUND_WINCH_VOL, nil)
 end
 
 local function updateDozer(vehicle)
-	local st = ensureState(CrawlerDozer.vehicleId(vehicle))
+	local id = CrawlerDozer.vehicleId(vehicle)
+	local st = ensureState(id)
+	st.id = id
 	st.vehicle = vehicle
 	updateEngine(vehicle, st)
 	updateTracks(vehicle, st)
 	updateScrape(vehicle, st)
 	updateWinch(vehicle, st)
-	if st.blade then
-		local name = st.bladeRaise and CrawlerDozer.SOUND_BLADE_RAISE or CrawlerDozer.SOUND_BLADE_LOWER
-		if not soundPlaying(emitterOf(vehicle), name, st.blade) then
-			st.blade = nil
-			st.bladeVol = nil
-			st.bladeRaise = nil
-		end
+	if st.blade and not handlePlaying(emitterOf(vehicle), st.blade) then
+		st.blade = nil
+		st.bladeVol = nil
+		st.bladeRaise = nil
 	end
 end
 
 local lastParamMs = 0
-
-local function resolveVehicle(id, st)
-	if st and st.vehicle then
-		return st.vehicle
-	end
-	if getVehicleById and id ~= nil then
-		return getVehicleById(id)
-	end
-	return nil
-end
 
 local function onTick()
 	if isServer() and not isClient() then
@@ -457,9 +455,11 @@ local function onTick()
 	end
 	for id, st in pairs(stateById) do
 		if not seen[id] then
-			-- Stop before dropping state — wiping handles alone left diesel looping.
-			stopAll(resolveVehicle(id, st), st)
-			stateById[id] = nil
+			st.id = st.id or id
+			-- Listener/cell-leave: keep the row until every handle actually stops.
+			if stopAll(st, nil) then
+				stateById[id] = nil
+			end
 		end
 	end
 end
